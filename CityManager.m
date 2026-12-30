@@ -798,4 +798,78 @@
 
     [task resume];
 }
+
++ (void)testGeonamesUsername:(NSString *)username completion:(void (^)(BOOL success, NSString *message))completion {
+    NSString *trimmed = [username stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) {
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+              completion(NO, @"GeoNames 账号为空");
+            });
+        }
+        return;
+    }
+
+    NSString *encodedUsername = [trimmed stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    if (encodedUsername.length == 0) {
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+              completion(NO, @"GeoNames 账号格式无效");
+            });
+        }
+        return;
+    }
+
+    // 使用公开稳定地名 ID（2643743：伦敦）测试账号有效性与网络连通性
+    NSString *urlString = [NSString stringWithFormat:@"https://secure.geonames.org/getJSON?geonameId=2643743&lang=zh&username=%@", encodedUsername];
+    NSURL *url = [NSURL URLWithString:urlString];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
+
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
+                                                                 completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                                                                   if (error) {
+                                                                       NSString *msg = [NSString stringWithFormat:@"GeoNames 连通失败：%@", error.localizedDescription ?: @"网络错误"];
+                                                                       dispatch_async(dispatch_get_main_queue(), ^{
+                                                                         if (completion) completion(NO, msg);
+                                                                       });
+                                                                       return;
+                                                                   }
+
+                                                                   NSHTTPURLResponse *httpResp = (NSHTTPURLResponse *)response;
+                                                                   if (httpResp.statusCode != 200) {
+                                                                       NSString *msg = [NSString stringWithFormat:@"GeoNames 连通失败（HTTP %ld）", (long)httpResp.statusCode];
+                                                                       dispatch_async(dispatch_get_main_queue(), ^{
+                                                                         if (completion) completion(NO, msg);
+                                                                       });
+                                                                       return;
+                                                                   }
+
+                                                                   NSError *jsonError = nil;
+                                                                   NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError];
+                                                                   if (jsonError || ![json isKindOfClass:[NSDictionary class]]) {
+                                                                       dispatch_async(dispatch_get_main_queue(), ^{
+                                                                         if (completion) completion(NO, @"GeoNames 返回数据解析失败");
+                                                                       });
+                                                                       return;
+                                                                   }
+
+                                                                   NSDictionary *status = json[@"status"];
+                                                                   if ([status isKindOfClass:[NSDictionary class]]) {
+                                                                       NSString *apiMsg = status[@"message"] ?: @"账号无效或未开启 Free Webservices";
+                                                                       NSString *msg = [NSString stringWithFormat:@"GeoNames 账号不可用：%@", apiMsg];
+                                                                       dispatch_async(dispatch_get_main_queue(), ^{
+                                                                         if (completion) completion(NO, msg);
+                                                                       });
+                                                                       return;
+                                                                   }
+
+                                                                   NSString *cityName = json[@"name"] ?: @"伦敦";
+                                                                   NSString *countryName = json[@"countryName"] ?: @"英国";
+                                                                   NSString *okMsg = [NSString stringWithFormat:@"GeoNames 连通正常（测试：%@·%@）", countryName, cityName];
+                                                                   dispatch_async(dispatch_get_main_queue(), ^{
+                                                                     if (completion) completion(YES, okMsg);
+                                                                   });
+                                                                 }];
+    [task resume];
+}
 @end

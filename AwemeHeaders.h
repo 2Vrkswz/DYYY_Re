@@ -52,8 +52,8 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 
 @interface AWEURLModel : NSObject
 @property(nonatomic, copy) NSArray *originURLList;
-@property(nonatomic, assign) NSInteger imageWidth;
-@property(nonatomic, assign) NSInteger imageHeight;
+@property(nonatomic, assign) double imageWidth;
+@property(nonatomic, assign) double imageHeight;
 @property(nonatomic, copy) NSString *URLKey;
 - (NSArray *)originURLList;
 - (id)URI;
@@ -89,12 +89,11 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @interface AWEAwemeTextExtraModel : NSObject
 @property(nonatomic, copy) NSString *hashtagName;
 @property(nonatomic, copy) NSString *hashtagId;
-@property(nonatomic, copy) NSString *type;
+@property(nonatomic, assign) long long type;
 @property(nonatomic, assign) NSRange textRange;
 @property(nonatomic, copy) NSString *awemeId;
 @property(nonatomic, copy) NSString *userID;
-@property(nonatomic, copy) NSString *userUniqueId;
-@property(nonatomic, copy) NSString *secUid;
+@property(nonatomic, copy) NSString *userId;
 @end
 
 @interface AWEUserModel : NSObject
@@ -193,7 +192,7 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 
 @interface AWELongPressPanelBaseViewModel : NSObject
 @property(nonatomic, copy) NSString *describeString;
-@property(nonatomic, assign) NSInteger enterMethod;
+@property(nonatomic, copy) NSString *enterMethod;
 @property(nonatomic, assign) NSInteger actionType;
 @property(nonatomic, assign) BOOL showIfNeed;
 @property(nonatomic, copy) NSString *duxIconName;
@@ -219,11 +218,41 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @property(nonatomic) BOOL isDYYYCustomGroup;
 @end
 
+@interface AWELongPressPanelConfiguration : NSObject
+@property(nonatomic, weak) UIViewController *interactionController;
+@property(nonatomic, copy) NSString *referString;
+@property(nonatomic, copy) NSString *enterFrom;
+@property(nonatomic, copy) NSString *enterMethod;
+@property(nonatomic, assign) BOOL allowShare;
+@end
+
 @interface AWELongPressPanelManager : NSObject
 + (instancetype)shareInstance;
 - (void)dismissWithAnimation:(BOOL)animated completion:(void (^)(void))completion;
 - (BOOL)shouldShowMordenLongPressPanel;
 - (BOOL)showShareFriends;
+@property(nonatomic, assign) BOOL panelShowing;
+- (void)showLongPressPanelWithModel:(id)model configuration:(id)configuration completion:(void (^)(void))completion;
+- (void)showLongPressPanelWithModel:(id)model configuration:(id)configuration hasMask:(BOOL)mask fromViewController:(UIViewController *)controller completion:(void (^)(void))completion;
+- (void)showModernLongPressPanelWithViewController:(UIViewController *)controller model:(id)model hasMask:(BOOL)mask completion:(void (^)(void))completion;
+- (void)showNewLongPressPanelForScene:(id)scene model:(id)model referString:(id)string logExtra:(id)extra;
+@end
+
+@interface AWEPlayInteractionDispatcherManager : NSObject
+- (id)controllerByClassName:(NSString *)name;
+- (void)loadLazyControllerWithName:(NSString *)name;
+- (NSArray *)allControllers;
+@end
+
+@interface AWEPlayInteractionLongPressPanelController : NSObject
+@property(nonatomic, weak, readonly) UIViewController *container;
+- (void)viewDidLoad;
+- (void)willDisplay;
+- (void)viewWillAppear;
+- (void)viewDidAppear;
+- (void)showPanel;
+- (void)showOnVideo;
+- (id)createLongPressPanelConfig;
 @end
 
 @interface AWENormalModeTabBarGeneralButton : UIButton
@@ -256,8 +285,13 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @end
 
 @interface AWELeftSideBarEntranceView : UIView
+@property(nonatomic, retain) UIImageView *leftSideBarDefaultEntranceView;
+@property(nonatomic, retain) UIView *businessEntranceView;
+@property(nonatomic, retain) UIImageView *customLightModeImageView;
+@property(nonatomic, retain) UIImageView *customDarkModeImageView;
 - (void)setNumericalRedDot:(id)numericalRedDot;
 - (void)setRedDot:(id)redDot;
+- (void)addLeftSideBarEntranceView;
 @end
 
 @interface AWEDanmakuContentLabel : UILabel
@@ -401,6 +435,7 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @end
 
 @interface AWEAdAvatarView : UIView
+@property(nonatomic, retain) UIButton *avatarButton;
 @end
 
 @interface AWETabBarSkinContainerView : UIView
@@ -502,6 +537,15 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @end
 
 @interface AWELiveNewPreStreamViewController : UIViewController
+@end
+
+@interface AWELivePreStreamAlertElementServiceImp : NSObject
+- (BOOL)showElement:(id)element;
+@end
+
+@interface AWELivePreStreamQuitRoomCommonAlertElement : NSObject
+- (void)onUserQuitLiveRoom:(id)room;
+- (void)handleLiveDurationReportedOnQuitNotification;
 @end
 
 @interface CommentInputContainerView : UIView
@@ -824,6 +868,7 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 - (void)setHidden:(BOOL)hidden;
 - (BOOL)isHidden;
 - (void)layoutSubviews;
+- (void)updateWithModel:(id)model;
 @end
 
 @interface AWEPOIEntryAnchorView : UIView
@@ -894,6 +939,8 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @end
 
 @interface AWESearchAnchorListModel : NSObject
+@property(nonatomic, copy) NSArray *words;
+@property(nonatomic, assign) BOOL hideWords;
 - (id)init;
 @end
 
@@ -1044,6 +1091,7 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @end
 
 @interface AWEButton : UIButton
+@property(nonatomic, retain) UIImageView *imageContentView;
 @end
 
 @interface AFDButton : UIButton
@@ -1339,20 +1387,39 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 
 @interface AWEPlayInteractionSpeedController : NSObject
 @property(nonatomic, strong) id progressSliderDelegate;
+@property(nonatomic, strong) UIView *longPressFastSpeedView;
 - (CGFloat)longPressFastSpeedValue;
 - (void)changeSpeed:(double)speed;
-- (void)handleLongPressLockedDoubleSpeedChanged:(id)arg1 gesture:(UIGestureRecognizer *)gesture;
+- (void)handleLongPressLockedDoubleSpeedChanged:(CGPoint)changed gesture:(UIGestureRecognizer *)gesture;
 - (void)handleLongPressLockedSpeedBegan;
-- (void)handleLongPressLockedDoubleSpeedEnded:(id)arg1 gesture:(UIGestureRecognizer *)gesture;
+- (void)handleLongPressLockedDoubleSpeedEnded:(CGPoint)ended gesture:(UIGestureRecognizer *)gesture;
 - (void)longPressSpeedControlDidChangeSpeed:(double)speed;
+- (void)dyyy_updateFastSpeedViewDisplay:(CGFloat)speed;
+- (void)dyyy_processVerticalSpeedGesture:(UILongPressGestureRecognizer *)gesture;
 @end
 
 @interface AWEPlayInteractionUserAvatarView : UIView
+@property(nonatomic, retain) UIView *userAvatarView;
 @end
 
 @interface AWELeftSideBarViewController : UIViewController <UICollectionViewDelegate, UICollectionViewDataSource>
+@property(nonatomic, retain) UIView *contentView;
+@property(nonatomic, assign) long long displayPosition;
 - (UICollectionView *)collectionView;
 - (void)adjustContainerViewLayout:(UICollectionViewCell *)cell;
+- (void)onLeftSideBarDidOpen;
+- (void)dyyy_ensureRightSideBarCapsuleDYYYButton;
+- (void)dyyy_rightSideBarDYYYButtonTapped;
+@end
+
+@interface AWELeftSideBarTopIconCapsuleView : UIView
+@property(nonatomic, retain) UILabel *label;
+- (void)dyyy_capsuleDYYYButtonTapped;
+@end
+
+@interface AWELeftSideBarTopRightLayoutCapsuleView : UIView
+@property(nonatomic, retain) UILabel *label;
+- (void)dyyy_capsuleDYYYButtonTapped;
 @end
 
 @interface AWESettingsTableViewController : AWESettingBaseViewController
@@ -1375,7 +1442,17 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @property(nonatomic) AWEURLModel *playAddr;
 @end
 
-@interface AWENormalModeTabBarGeneralPlusButton : UIView
+@interface AWENormalModeTabBarPlusButton : UIButton
+- (void)refreshIconWithImage:(UIImage *)image;
+- (UIImage *)dynamicDarkPlusIcon;
+- (UIImage *)dynamicLightPlusIcon;
+@end
+
+@interface AWENormalModeTabBarGeneralPlusButton : AWENormalModeTabBarPlusButton
+@property(nonatomic, retain) UIView *innerView;
+@end
+
+@interface AWENormalModeTabBarGeneralPlusInnerButton : UIButton
 @end
 
 @interface AWEMixVideoPanelMoreView : UIView
@@ -1521,4 +1598,262 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 
 // 顶栏选中指示线
 @interface AWEFeedMultiTabSelectedContainerView : UIView
+@end
+
+#pragma mark - 41.7.0 适配新增类声明
+
+@interface AWEProfileAvatarFunctionManager : NSObject
+- (BOOL)shouldShowSaveAvatarItem;
+- (void)didClickedSaveAvatar;
+@end
+
+@interface AWEProfileAvatarViewController : UIViewController
+@property(nonatomic, retain) UIView *avatarGestureView;
+@property(nonatomic, retain) UIImageView *avatarImageView;
+@property(nonatomic, retain) AWEURLModel *avatarImageURL;
+@property(nonatomic, retain) AWEProfileAvatarFunctionManager *functionManager;
+- (void)p_setupViews;
+- (void)dyyy_attachSaveAvatarLongPressIfNeeded;
+- (void)dyyy_handleSaveAvatarLongPress:(UILongPressGestureRecognizer *)gesture;
+@end
+
+@interface AWEHPProfileSideBarViewController : UIViewController
+@property(nonatomic, retain) UIView *containerView;
+@property(nonatomic, retain) UIView *contentView;
+- (void)dyyy_ensureProfileSideBarDYYYButton;
+- (void)dyyy_profileSideBarDYYYButtonTapped;
+@end
+
+@interface AWEFullPageFeedContainerViewController : UIViewController
+- (BOOL)prefersStatusBarHidden;
+@end
+
+@interface IESLLLivePurchaseAtmosphereView : UIView
+@end
+
+@interface _TtC21AWEIncentiveSwiftImpl20PendantContainerView : UIView
+@end
+
+@interface AWEProfilePublishGuideCollectionViewCell : UICollectionViewCell
+@end
+
+@interface AWECommentShareContainerCell : UICollectionViewCell
+@end
+
+@interface AWECommentShareSectionController : NSObject
+- (CGSize)sizeForItemAtIndex:(NSInteger)index;
+- (CGSize)sizeForHeaderWithCollectionViewSize:(CGSize)size;
+- (void)configCell:(id)cell index:(NSInteger)index model:(id)model;
+@end
+
+@interface AWECommentShareSectionViewModel : NSObject
+- (double)sectionTotalHeight;
+- (void)fetchSectionDataSource;
+@end
+
+@interface AWEDynamicPatchAdDataModel : NSObject
+@property(nonatomic, retain) NSNumber *adID;
+@property(nonatomic, retain) NSNumber *creativeID;
+@property(nonatomic, retain) NSNumber *groupID;
+@end
+
+@interface AWEDynamicPatchModel : NSObject
+@property(nonatomic, retain) AWEDynamicPatchAdDataModel *adData;
+@property(nonatomic, assign) long long adStyleType;
+@property(nonatomic, retain) id fullScreenAdEgg;
+@end
+
+@interface AWEFeedViewCell : UITableViewCell
+- (void)configWithModel:(id)model;
+- (void)configureWithModel:(id)model;
+@end
+
+@interface AWEPlayInteractionUserAvatarContext : NSObject
+@property(nonatomic, retain) AWEAwemeModel *model;
+@property(nonatomic, weak) UIView *elementView;
+@property(nonatomic, weak) UIView *avatarPicContainerView;
+@property(nonatomic, weak) UIView *avatarPicView;
+@property(nonatomic, weak) UIButton *avatarPicAvatarButton;
+@end
+
+@interface AWEPlayInteractionUserAvatarFollowPromptController : NSObject
+@property(nonatomic, retain) AWEPlayInteractionUserAvatarContext *userAvatarContext;
+@property(nonatomic, retain) UIView *followPromptView;
+@property(nonatomic, retain) UIView *followAddView;
+@property(nonatomic, retain) UIImageView *followAddImageView;
+@property(nonatomic, retain) UIView *followedView;
+@property(nonatomic, retain) UIView *followAnimationView;
+@property(nonatomic, retain) UIView *staticFollowAnimationView;
+- (void)setUp;
+- (void)onFollowViewClicked:(id)clicked;
+- (void)followPromptViewClicked:(id)clicked;
+- (void)layoutElementView;
+- (void)updateFollowStatus;
+- (void)updateFollowStatusByUserAction:(BOOL)action;
+- (void)showFollowAddView:(BOOL)show;
+- (void)updateFollowPromptLayout;
+- (void)viewController_willDisplay;
+- (void)_ensureStaticFollowAnimationView;
+- (void)dyyy_applyFollowPromptVisibility;
+@end
+
+@interface AWEPlayInteractionStaticFollowAnimationView : UIView
+@property(nonatomic, retain) UIImageView *plusImageView;
+@property(nonatomic, retain) UIImageView *tickImageView;
+- (void)prepareForDisplay;
+- (void)resetToPlus;
+@end
+
+@interface AWEPlayInteractionUserProfilePictureView : UIView
+@property(nonatomic, retain) UIButton *avatarButton;
+- (void)configWithUser:(id)user enterFrom:(id)from;
+- (void)configWithUser:(id)user enterFrom:(id)from awemodel:(id)awemodel;
+@end
+
+@interface AWEPlayInteractionUserProfileContainerView : UIView
+@property(nonatomic, weak) AWEPlayInteractionUserProfilePictureView *avatarPicView;
+@end
+
+@interface AWEPlayInteractionUserAvatarMainBusinessController : NSObject
+@property(nonatomic, retain) AWEPlayInteractionUserProfileContainerView *avatarPicContainerView;
+@property(nonatomic, retain) AWEPlayInteractionUserProfilePictureView *avatarPicView;
+@property(nonatomic, retain) AWEPlayInteractionUserAvatarContext *userAvatarContext;
+- (void)setUpMainView;
+- (void)layoutElementView;
+- (void)updateMainViewLayout;
+- (void)updateAvatarButtonBorderWidth:(double)width;
+- (void)onUserAvatarViewClicked:(id)clicked;
+- (void)dyyy_applyMainAvatarHiddenIfNeeded;
+@end
+
+@interface AWEPlayInteractionUserAvatarLiveController : NSObject
+@property(nonatomic, retain) UIView *liveMarkView;
+@property(nonatomic, retain) UIView *liveDecorateView;
+- (void)layoutElementView;
+- (void)setUpLiveView;
+@end
+
+@interface AWEPlayInteractionUserAvatarDecorationController : NSObject
+@property(nonatomic, retain) UIImageView *decorationView;
+- (void)layoutElementView;
+@end
+
+@interface AWEPlayInteractionUserAvatarElementViewModel : NSObject
+- (void)onFollowViewClicked:(id)clicked;
+- (id)model;
+@end
+
+@interface AWEPlayInteractionUserAvatarOptElementElement : NSObject
+@property(nonatomic, retain) AWEPlayInteractionUserAvatarContext *userAvatarContext;
+@property(nonatomic, retain) UIView *view;
+- (void)layoutElementView;
+- (void)setUpView;
+- (void)setHide:(BOOL)hide;
+- (void)setAppear:(BOOL)appear;
+- (void)viewController_willDisplay;
+- (id)getUserAvatarButton;
+- (void)dyyy_applyAvatarHiddenIfNeeded;
+@end
+
+@interface AWEProfileHeaderContext : NSObject
+@property(nonatomic, retain) AWEUserModel *userModel;
+@property(nonatomic, copy) NSString *nickname;
+@property(nonatomic, copy) NSString *userId;
+@end
+
+@interface AWEProfileFollowAreaFollowComponent : NSObject
+- (void)handleFollowEventWithHeaderContext:(id)context enterMethod:(id)method fromTopButton:(BOOL)button completion:(id)completion;
+@end
+
+@interface AWEProfileFollowAreaFollowActionCoordinator : NSObject
+@property(nonatomic, retain) AWEProfileHeaderContext *headerContext;
+- (void)requireLoginThenFollowFromTopButton:(BOOL)button sourceTag:(long long)tag enterMethod:(id)method completion:(id)completion;
+- (void)p_followFromTopButton:(BOOL)button completion:(id)completion;
+@end
+
+@interface AWEUserButtonStateMachine : NSObject
+@property(nonatomic, weak) UIButton *button;
+@property(nonatomic, retain) AWEUserModel *userModel;
+- (void)clickButton;
+- (void)accessibilityClickButton;
+@end
+
+@interface AWEConcernRelation : NSObject
++ (void)follow:(id)follow completion:(id)completion;
++ (void)follow:(id)follow completionWithErrorToastControl:(id)control;
+@end
+
+@interface AWEConcernRelationServiceImpl : NSObject
++ (void)follow:(id)follow completion:(id)completion;
+@end
+
+@interface AWECodeGenFeedCommentPanelAiTabStructV2Model : NSObject
+@property(nonatomic, assign) BOOL showCommentAiTab;
+@property(nonatomic, assign) BOOL fitAiSummarize;
+@end
+
+@interface _TtC25AWECommentDCFeedSwiftImpl20CommentDCFeedService : NSObject
+- (BOOL)shouldShowAIParseTabWithAwemeModel:(id)model enterFrom:(id)from;
+@end
+
+@interface AWECommentModuleService : NSObject
+- (BOOL)shouldShowAIParseTabWithAwemeModel:(id)model enterFrom:(id)from;
+@end
+
+@interface AWECommentSwiftAdaptor : NSObject
+- (BOOL)shouldShowAIParseTabWithAwemeModel:(id)model enterFrom:(id)from;
+@end
+
+@interface AWECommentABTestServiceObjc : NSObject
++ (BOOL)commentAiAnalysis;
+@end
+
+@interface AWECommentResponseModel : NSObject
+- (id)commentSummaryTipsModel;
+@end
+
+@interface _TtC28AWECommentPanelListSwiftImpl35CommentSummaryTipsSectionController : NSObject
+- (CGSize)sizeForItemAtIndex:(long long)index model:(id)model collectionViewSize:(CGSize)size;
+@end
+
+@interface _TtC28AWECommentPanelListSwiftImpl22CommentSummaryTipsCell : UICollectionViewCell
+@end
+
+@interface _TtC25AWECommentSearchSwiftImpl40CommentPanelHeaderCellBizSearchComponent : NSObject
+- (id)buildVirtualView:(id)view;
+@end
+
+@interface _TtC25AWECommentSearchSwiftImpl44CommentPanelHeaderCellBizPushSearchComponent : NSObject
+- (id)buildVirtualView:(id)view;
+@end
+
+@interface AWEHPTopBarLeftSideBarEntranceItem : NSObject
+- (void)loadEntranceView;
+- (id)entranceView;
+@end
+
+@interface AWELeftSideBarEntranceView (DYYYHomeFilter)
+- (BOOL)dyyy_shouldHideLeftSideBarEntrance;
+@end
+
+@interface AWEUserProfileUGCContributionGuideEmptyCollectionViewCell : UICollectionViewCell
+- (void)configWithUserModel:(id)model context:(id)context;
+- (void)configEmptyCardWithUserModel:(id)model context:(id)context;
+@end
+
+@interface AWEUserProfileUGCContributionGuideSectionController : NSObject
+- (CGSize)sizeForItemAtIndex:(NSInteger)index model:(id)model collectionViewSize:(CGSize)size;
+- (void)configCell:(id)cell index:(NSInteger)index model:(id)model;
+@end
+
+@interface AWEProfileRichEmptyView : UIView
+- (void)setTitle:(id)title;
+- (void)setDetail:(id)detail;
+@end
+
+@interface AWEPlayInteractionStandardAuthorElement : NSObject
+@property(nonatomic, retain) UIStackView *authorContainerView;
+- (void)layoutElementView;
+- (void)updateAuthorLabel;
+- (void)viewController_willDisplay;
 @end

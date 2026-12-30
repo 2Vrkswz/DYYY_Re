@@ -864,10 +864,187 @@ static void DYYYApplyDisplayLocationToLabel(UILabel *label, NSString *displayLoc
             overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             [existingBlurView.contentView addSubview:overlayView];
         }
+        existingBlurView.frame = view.bounds;
+        [view sendSubviewToBack:existingBlurView];
     }
     if (overlayView) {
         CGFloat alpha = isDarkMode ? 0.2 : 0.1;
         overlayView.backgroundColor = [UIColor colorWithWhite:(isDarkMode ? 0 : 1) alpha:alpha];
+    }
+}
+
+static BOOL DYYYIsFlatCommentBgColor(UIColor *color) {
+    if (!color) {
+        return NO;
+    }
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    BOOL converted = [color getRed:&r green:&g blue:&b alpha:&a];
+    if (!converted) {
+        CGFloat w = 0;
+        if ([color getWhite:&w alpha:&a]) {
+            r = g = b = w;
+            converted = YES;
+        }
+    }
+    if (!converted || a < 0.75) {
+        return NO;
+    }
+    CGFloat maxC = MAX(r, MAX(g, b));
+    CGFloat minC = MIN(r, MIN(g, b));
+    // 严格要求无彩色偏色，保留红色「作者」标签、蓝色/彩色徽标等
+    if ((maxC - minC) > 0.06) {
+        return NO;
+    }
+    BOOL isFlatWhite = (r >= 0.88 && g >= 0.88 && b >= 0.88);
+    BOOL isFlatDark = (r <= 0.18 && g <= 0.18 && b <= 0.18);
+    return isFlatWhite || isFlatDark;
+}
+
+static BOOL DYYYClearFlatBackgroundIfNeeded(UIView *v) {
+    if (!v) {
+        return NO;
+    }
+    BOOL matched = NO;
+    if (v.backgroundColor && DYYYIsFlatCommentBgColor(v.backgroundColor)) {
+        matched = YES;
+    } else if (v.layer.backgroundColor) {
+        UIColor *layerColor = [UIColor colorWithCGColor:v.layer.backgroundColor];
+        if (DYYYIsFlatCommentBgColor(layerColor)) {
+            matched = YES;
+        }
+    }
+    if (!matched) {
+        return NO;
+    }
+    v.backgroundColor = [UIColor clearColor];
+    v.layer.backgroundColor = [UIColor clearColor].CGColor;
+    v.opaque = NO;
+    v.layer.opaque = NO;
+    if (![v isKindOfClass:[UILabel class]] && ![v isKindOfClass:[UIButton class]]) {
+        [v setNeedsDisplay];
+        [v.layer setNeedsDisplay];
+    }
+    return YES;
+}
+
++ (void)clearCommentCellLabelBackgroundsInView:(UIView *)cellView {
+    if (!cellView) {
+        return;
+    }
+
+    cellView.backgroundColor = [UIColor clearColor];
+    cellView.layer.backgroundColor = [UIColor clearColor].CGColor;
+    cellView.opaque = NO;
+    if ([cellView respondsToSelector:@selector(contentView)]) {
+        UIView *cv = [cellView valueForKey:@"contentView"];
+        if (cv) {
+            cv.backgroundColor = [UIColor clearColor];
+            cv.layer.backgroundColor = [UIColor clearColor].CGColor;
+            cv.opaque = NO;
+        }
+    }
+
+    NSMutableArray<UIView *> *queue = [NSMutableArray array];
+    for (UIView *sub in cellView.subviews) {
+        [queue addObject:sub];
+    }
+
+    NSInteger visited = 0;
+    const NSInteger maxNodes = 320;
+    while (queue.count > 0 && visited < maxNodes) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        visited++;
+
+        if ([v isKindOfClass:[UIVisualEffectView class]] ||
+            [v isKindOfClass:[UIImageView class]] ||
+            [v isKindOfClass:[UITextField class]] ||
+            [v isKindOfClass:[UITextView class]]) {
+            continue;
+        }
+
+        // 保留圆角胶囊按钮/标签（如圆角输入框或胶囊徽标）
+        BOOL isPillBadge = (v.layer.cornerRadius >= 6.0 && v.bounds.size.height > 0.0 && v.bounds.size.height <= 46.0);
+        if (!isPillBadge) {
+            DYYYClearFlatBackgroundIfNeeded(v);
+        }
+
+        for (UIView *sub in v.subviews) {
+            [queue addObject:sub];
+        }
+    }
+}
+
++ (void)clearCommentPanelBackgroundsInView:(UIView *)rootView blurViewTag:(NSInteger)tag {
+    if (!rootView)
+        return;
+
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:rootView];
+    NSInteger visited = 0;
+    const NSInteger maxNodes = 3000;
+
+    while (queue.count > 0 && visited < maxNodes) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        visited++;
+
+        if ([v isKindOfClass:[UIVisualEffectView class]] || v.tag == tag) {
+            continue;
+        }
+        if (v.superview && [v.superview isKindOfClass:[UIVisualEffectView class]]) {
+            continue;
+        }
+        if ([v isKindOfClass:[UIImageView class]] ||
+            [v isKindOfClass:[UITextField class]] ||
+            [v isKindOfClass:[UITextView class]]) {
+            continue;
+        }
+
+        if ([v isKindOfClass:[UICollectionView class]]) {
+            UICollectionView *cv = (UICollectionView *)v;
+            cv.backgroundColor = [UIColor clearColor];
+            cv.opaque = NO;
+            if (cv.backgroundView) {
+                cv.backgroundView.backgroundColor = [UIColor clearColor];
+            }
+        } else if ([v isKindOfClass:[UITableView class]]) {
+            UITableView *tv = (UITableView *)v;
+            tv.backgroundColor = [UIColor clearColor];
+            tv.opaque = NO;
+            if (tv.backgroundView) {
+                tv.backgroundView.backgroundColor = [UIColor clearColor];
+            }
+        } else if ([v isKindOfClass:[UICollectionViewCell class]] ||
+                   [v isKindOfClass:[UICollectionReusableView class]] ||
+                   [v isKindOfClass:[UITableViewCell class]]) {
+            [self clearCommentCellLabelBackgroundsInView:v];
+            continue;
+        } else if ([v isKindOfClass:[UILabel class]] || [v isKindOfClass:[UIControl class]]) {
+            BOOL isPillBadge = (v.layer.cornerRadius >= 6.0 && v.bounds.size.height > 0.0 && v.bounds.size.height <= 46.0);
+            if (!isPillBadge) {
+                DYYYClearFlatBackgroundIfNeeded(v);
+            }
+            continue;
+        } else if (v.backgroundColor || v.layer.backgroundColor) {
+            CGFloat bgAlpha = v.backgroundColor ? CGColorGetAlpha(v.backgroundColor.CGColor) : CGColorGetAlpha(v.layer.backgroundColor);
+            // 清除大面积实心容器背景，避免遮盖底部毛玻璃，同时保留小胶囊/圆点/按钮背景
+            BOOL isLargeContainer = (v == rootView) ||
+                                    (v.bounds.size.width >= 200.0 && v.bounds.size.height >= 36.0) ||
+                                    [v isKindOfClass:[UIScrollView class]];
+            if (bgAlpha > 0.01 && isLargeContainer) {
+                // 排除明显圆角胶囊输入框（高度 <= 46 且 cornerRadius >= 14）
+                BOOL isInputPill = (v.bounds.size.height <= 46.0 && v.layer.cornerRadius >= 14.0);
+                if (!isInputPill) {
+                    v.backgroundColor = [UIColor clearColor];
+                    v.layer.backgroundColor = [UIColor clearColor].CGColor;
+                    v.opaque = NO;
+                }
+            }
+        }
+
+        for (UIView *sub in v.subviews) {
+            [queue addObject:sub];
+        }
     }
 }
 

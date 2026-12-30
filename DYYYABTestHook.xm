@@ -271,8 +271,9 @@ static void DYYYApplyTabBarHeightToCurrentABTestDataIfNeeded(void) {
  */
 + (void)applyFixedABTestData {
     dispatch_async(DYYYABTestQueue(), ^{
-      if (!s_abTestBlockEnabled || !s_localABTestData) {
-          NSLog(@"[DYYY] 不满足应用本地配置的条件 (禁止下发=%@, 数据是否为空=%@)", s_abTestBlockEnabled ? @"开启" : @"关闭", s_localABTestData ? @"否" : @"是");
+      BOOL masterEnabled = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYABTestMasterEnabled"];
+      if (!masterEnabled || !s_abTestBlockEnabled || !s_localABTestData) {
+          NSLog(@"[DYYY] 不满足应用本地配置的条件 (总开关=%@, 禁止下发=%@, 数据是否为空=%@)", masterEnabled ? @"开启" : @"关闭", s_abTestBlockEnabled ? @"开启" : @"关闭", s_localABTestData ? @"否" : @"是");
           s_isApplyingFixedData = NO; // 确保标志关闭
           return;
       }
@@ -542,7 +543,14 @@ static void DYYYApplyTabBarHeightToCurrentABTestDataIfNeeded(void) {
 
     // 在队列上异步读取初始状态并加载/应用配置
     dispatch_async(DYYYABTestQueue(), ^{
-      s_abTestBlockEnabled = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYABTestBlockEnabled"];
+      BOOL masterEnabled = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYABTestMasterEnabled"];
+      s_abTestBlockEnabled = masterEnabled && [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYABTestBlockEnabled"];
+
+      if (!masterEnabled) {
+          NSLog(@"[DYYY] ABTest 总开关未开启，跳过本地/远程配置加载，仅维持底栏高度注入");
+          DYYYApplyTabBarHeightToCurrentABTestDataIfNeeded();
+          return;
+      }
 
       NSString *currentMode = nil;
       if ([DYYYABTestHook isRemoteMode]) {

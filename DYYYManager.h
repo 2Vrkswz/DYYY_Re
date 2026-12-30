@@ -3,7 +3,8 @@
 
 // 主题管理类（外部类声明）
 @interface AWEUIThemeManager : NSObject
-@property(nonatomic, assign) BOOL isLightTheme;
++ (BOOL)isLightTheme;
++ (instancetype)sharedInstance;
 @end
 
 /**

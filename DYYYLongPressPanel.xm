@@ -7,6 +7,256 @@
 #import "DYYYManager.h"
 #import "DYYYToast.h"
 #import "DYYYUtils.h"
+#import <objc/runtime.h>
+
+static NSMutableSet<NSString *> *DYYYCustomHidePanelItemsLowerSet(void) {
+    NSString *hidePanelItems = DYYYGetString(@"DYYYHidePanelItems");
+    NSMutableSet<NSString *> *hideItemsLowerSet = [NSMutableSet set];
+    if (hidePanelItems.length > 0) {
+        NSString *normalizedItems = [hidePanelItems stringByReplacingOccurrencesOfString:@"，" withString:@","];
+        NSArray *items = [normalizedItems componentsSeparatedByString:@","];
+        for (NSString *item in items) {
+            NSString *trimmedItem = [item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (trimmedItem.length > 0) {
+                [hideItemsLowerSet addObject:[trimmedItem lowercaseString]];
+            }
+        }
+    }
+    return hideItemsLowerSet;
+}
+
+static BOOL DYYYHasAnyPanelItemHideRuleEnabled(NSSet<NSString *> *customLowerSet) {
+    if (customLowerSet.count > 0) {
+        return YES;
+    }
+    static NSArray<NSString *> *s_panelHideSwitchKeys = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+      s_panelHideSwitchKeys = @[
+          @"DYYYHidePanelItemShare",
+          @"DYYYHidePanelItemSave",
+          @"DYYYHidePanelItemRecommend",
+          @"DYYYHidePanelItemCollect",
+          @"DYYYHidePanelItemDislike",
+          @"DYYYHidePanelItemReport",
+          @"DYYYHidePanelItemUnfollow",
+          @"DYYYHidePanelItemSpeed",
+          @"DYYYHidePanelItemClearScreen",
+          @"DYYYHidePanelItemAutoPlay",
+          @"DYYYHidePanelItemResolution",
+          @"DYYYHidePanelItemScreenCast",
+          @"DYYYHidePanelItemDanmaku",
+          @"DYYYHidePanelItemBgPlay",
+          @"DYYYHidePanelItemPiP",
+          @"DYYYHidePanelItemTimingClose",
+          @"DYYYHidePanelItemSubtitle",
+          @"DYYYHidePanelItemWatchLater",
+          @"DYYYHidePanelItemPictureSearch",
+          @"DYYYHidePanelItemAskAI",
+          @"DYYYHidePanelItemDuet",
+          @"DYYYHidePanelItemTogether",
+          @"DYYYHidePanelItemDouPlus",
+          @"DYYYHidePanelItemQRCode",
+      ];
+    });
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    for (NSString *key in s_panelHideSwitchKeys) {
+        if ([defaults boolForKey:key]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL DYYYMatchesPanelItemRule(NSString *className, NSString *descLower, NSArray<NSString *> *classSubstrings, NSArray<NSString *> *titleSubstrings) {
+    for (NSString *clsSub in classSubstrings) {
+        if ([className rangeOfString:clsSub options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return YES;
+        }
+    }
+    if (descLower.length > 0) {
+        for (NSString *titleSub in titleSubstrings) {
+            if ([descLower containsString:titleSub]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL DYYYShouldHideLongPressPanelViewModel(AWELongPressPanelBaseViewModel *viewModel, NSSet<NSString *> *customLowerSet) {
+    if (!viewModel) {
+        return NO;
+    }
+    NSString *className = NSStringFromClass([viewModel class]) ?: @"";
+    NSString *descString = viewModel.describeString;
+    NSString *descLower = descString.length > 0 ? [descString lowercaseString] : @"";
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+
+    // 1. 开关项匹配（优先通过 41.7.0 ViewModel 类名匹配，辅以按钮文案关键词兜底）
+    if ([defaults boolForKey:@"DYYYHidePanelItemShare"] &&
+        DYYYMatchesPanelItemRule(className, descLower,
+                                 @[ @"ShareFriendViewModel", @"MoreFriendsViewModel", @"MoreShareViewModel", @"CreateGroupShareViewModel", @"SharePrivateViewModel", @"IMFriendsAlbumViewModel" ],
+                                 @[ @"分享", @"转发", @"发送给", @"私信" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemSave"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"SaveViewModel", @"DownloadViewModel", @"BatchCacheViewModel" ], @[ @"保存", @"下载", @"缓存" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemRecommend"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"FamiliarRecommendViewModel", @"TeenRecommendViewModel", @"LikeViewModel" ], @[ @"推荐" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemCollect"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"CollectViewModel" ], @[ @"收藏" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemDislike"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"DisLikeViewModel", @"DislikeDispatchItemViewModel", @"AdsDislikeViewModel", @"RelatedVideoIrrelevantViewModel", @"IgnoreViewModel" ],
+                                 @[ @"不感兴趣", @"不看" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemReport"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"ReportViewModel" ], @[ @"举报" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemUnfollow"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"UnfollowViewModel", @"SpecialFollowViewModel" ], @[ @"取消关注", @"特别关注" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemSpeed"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"SpeedViewModel" ], @[ @"倍速" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemClearScreen"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"ClearScreenViewModel" ], @[ @"清屏" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemAutoPlay"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"AutoPlayViewModel" ], @[ @"自动连播", @"连播" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemResolution"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"ResolutionViewModel" ], @[ @"画质", @"清晰度" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemScreenCast"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"ScreenCastViewModel", @"MultiDevicePlaySync" ], @[ @"投屏" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemDanmaku"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"Danmaku", @"BarrageViewModel" ], @[ @"弹幕" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemBgPlay"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"BgPlay", @"BGPlay", @"BackgroundPlay" ], @[ @"听抖音", @"后台播放", @"听视频" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemPiP"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"PIPConfigViewModel", @"PiPViewModel" ], @[ @"画中画" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemTimingClose"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"TimingCloseViewModel" ], @[ @"定时关闭" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemSubtitle"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"SubtitleViewModel" ], @[ @"字幕" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemWatchLater"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"WatchVideoLaterViewModel", @"ListenMusicLaterViewModel" ], @[ @"稍后再看", @"稍后再听" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemPictureSearch"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"PictureSearch", @"VideoDeconstructViewModel" ], @[ @"识图", @"搜同款", @"画面识别" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemAskAI"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"AskAIViewModel" ], @[ @"问ai", @"ai解析", @"ai总结" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemDuet"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"DuetViewModel", @"StoryRecreationViewModel", @"InTodayPublishViewModel" ], @[ @"合拍", @"拍同款", @"一起拍" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemTogether"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"TogetherViewModel" ], @[ @"一起看" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemDouPlus"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"DouPlusViewModel", @"SelfAdsViewModel", @"RewardViewModel" ], @[ @"dou+", @"上热门", @"推广", @"赞赏" ])) {
+        return YES;
+    }
+    if ([defaults boolForKey:@"DYYYHidePanelItemQRCode"] &&
+        DYYYMatchesPanelItemRule(className, descLower, @[ @"QRCodeViewModel" ], @[ @"二维码", @"口令", @"复制链接" ])) {
+        return YES;
+    }
+
+    // 2. 自定义补充关键词匹配（兼容旧配置与冷门按钮）
+    if (customLowerSet.count > 0 && descLower.length > 0) {
+        if ([customLowerSet containsObject:descLower]) {
+            return YES;
+        }
+        for (NSString *hideItemLower in customLowerSet) {
+            if ([descLower containsString:hideItemLower] || [hideItemLower containsString:descLower]) {
+                return YES;
+            }
+        }
+    }
+
+    return NO;
+}
+
+static Class DYYYResolveSwiftClass(const char *swiftName, const char *mangledName) {
+    Class cls = swiftName ? objc_getClass(swiftName) : Nil;
+    if (!cls && mangledName) {
+        cls = objc_getClass(mangledName);
+    }
+    return cls;
+}
+
+static BOOL DYYYIsCommentShareSectionModel(id model) {
+    if (!model) {
+        return NO;
+    }
+    NSString *className = NSStringFromClass([model class]);
+    if (!className) {
+        return NO;
+    }
+    return [className containsString:@"ShareCommentHorizontalSectionViewModel"] ||
+           [className containsString:@"AWECommentShareSectionViewModel"] ||
+           [className containsString:@"CommentShareUserHorizontal"];
+}
+
+static NSArray *DYYYFilterCommentShareSectionModels(NSArray *models) {
+    if (![models isKindOfClass:[NSArray class]] || models.count == 0) {
+        return models;
+    }
+    if (![[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return models;
+    }
+    NSMutableArray *filtered = nil;
+    for (id item in models) {
+        if (DYYYIsCommentShareSectionModel(item)) {
+            if (!filtered) {
+                filtered = [NSMutableArray arrayWithCapacity:models.count];
+                for (id keepItem in models) {
+                    if (keepItem == item) {
+                        break;
+                    }
+                    [filtered addObject:keepItem];
+                }
+            }
+            continue;
+        }
+        if (filtered) {
+            [filtered addObject:item];
+        }
+    }
+    return filtered ? [filtered copy] : models;
+}
 
 %hook AWELongPressPanelViewGroupModel
 %property(nonatomic, assign) BOOL isDYYYCustomGroup;
@@ -27,24 +277,11 @@
     if (simplifyPanel) {
         originalArray = @[]; // 清空原始数组
     } else {
-        // 获取需要隐藏的按钮设置（从文本输入框读取，逗号分隔）
-        NSString *hidePanelItems = DYYYGetString(@"DYYYHidePanelItems");
-        NSMutableSet<NSString *> *hideItemsLowerSet = [NSMutableSet set];
-
-        if (hidePanelItems && hidePanelItems.length > 0) {
-            // 支持中英文逗号分隔
-            NSString *normalizedItems = [hidePanelItems stringByReplacingOccurrencesOfString:@"，" withString:@","];
-            NSArray *items = [normalizedItems componentsSeparatedByString:@","];
-            for (NSString *item in items) {
-                NSString *trimmedItem = [item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                if (trimmedItem.length > 0) {
-                    [hideItemsLowerSet addObject:[trimmedItem lowercaseString]];
-                }
-            }
-        }
+        // 获取自定义隐藏关键词与开关配置
+        NSSet<NSString *> *hideItemsLowerSet = DYYYCustomHidePanelItemsLowerSet();
 
         // 如果有需要隐藏的项目，才进行过滤
-        if (hideItemsLowerSet.count > 0) {
+        if (DYYYHasAnyPanelItemHideRuleEnabled(hideItemsLowerSet)) {
             NSMutableArray *modifiedOriginalGroups = [NSMutableArray array];
 
             for (id group in originalArray) {
@@ -55,27 +292,7 @@
                     for (id item in groupModel.groupArr) {
                         if ([item isKindOfClass:%c(AWELongPressPanelBaseViewModel)]) {
                             AWELongPressPanelBaseViewModel *viewModel = (AWELongPressPanelBaseViewModel *)item;
-                            NSString *descString = viewModel.describeString;
-
-                            BOOL shouldHide = NO;
-                            if (descString && descString.length > 0) {
-                                NSString *descLower = [descString lowercaseString];
-
-                                // 精确匹配
-                                if ([hideItemsLowerSet containsObject:descLower]) {
-                                    shouldHide = YES;
-                                } else {
-                                    // 部分匹配
-                                    for (NSString *hideItemLower in hideItemsLowerSet) {
-                                        if ([descLower containsString:hideItemLower] || [hideItemLower containsString:descLower]) {
-                                            shouldHide = YES;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (!shouldHide) {
+                            if (!DYYYShouldHideLongPressPanelViewModel(viewModel, hideItemsLowerSet)) {
                                 [filteredGroupArr addObject:item];
                             }
                         } else {
@@ -794,24 +1011,11 @@
     if (simplifyPanel) {
         originalArray = @[]; // 清空原始数组
     } else {
-        // 获取需要隐藏的按钮设置（从文本输入框读取，逗号分隔）
-        NSString *hidePanelItems = DYYYGetString(@"DYYYHidePanelItems");
-        NSMutableSet<NSString *> *hideItemsLowerSet = [NSMutableSet set];
-
-        if (hidePanelItems && hidePanelItems.length > 0) {
-            // 支持中英文逗号分隔
-            NSString *normalizedItems = [hidePanelItems stringByReplacingOccurrencesOfString:@"，" withString:@","];
-            NSArray *items = [normalizedItems componentsSeparatedByString:@","];
-            for (NSString *item in items) {
-                NSString *trimmedItem = [item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                if (trimmedItem.length > 0) {
-                    [hideItemsLowerSet addObject:[trimmedItem lowercaseString]];
-                }
-            }
-        }
+        // 获取自定义隐藏关键词与开关配置
+        NSSet<NSString *> *hideItemsLowerSet = DYYYCustomHidePanelItemsLowerSet();
 
         // 如果有需要隐藏的项目，才进行过滤
-        if (hideItemsLowerSet.count > 0) {
+        if (DYYYHasAnyPanelItemHideRuleEnabled(hideItemsLowerSet)) {
             NSMutableArray *modifiedOriginalGroups = [NSMutableArray array];
 
             for (id group in originalArray) {
@@ -822,27 +1026,7 @@
                     for (id item in groupModel.groupArr) {
                         if ([item isKindOfClass:%c(AWELongPressPanelBaseViewModel)]) {
                             AWELongPressPanelBaseViewModel *viewModel = (AWELongPressPanelBaseViewModel *)item;
-                            NSString *descString = viewModel.describeString;
-
-                            BOOL shouldHide = NO;
-                            if (descString && descString.length > 0) {
-                                NSString *descLower = [descString lowercaseString];
-
-                                // 精确匹配
-                                if ([hideItemsLowerSet containsObject:descLower]) {
-                                    shouldHide = YES;
-                                } else {
-                                    // 部分匹配
-                                    for (NSString *hideItemLower in hideItemsLowerSet) {
-                                        if ([descLower containsString:hideItemLower] || [hideItemLower containsString:descLower]) {
-                                            shouldHide = YES;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (!shouldHide) {
+                            if (!DYYYShouldHideLongPressPanelViewModel(viewModel, hideItemsLowerSet)) {
                                 [filteredGroupArr addObject:item];
                             }
                         } else {
@@ -1507,6 +1691,159 @@
 
 %end
 
+// 41.7.0 适配：评论分享好友容器与 SectionController 新类名
+%hook AWECommentShareContainerCell
+
+- (void)layoutSubviews {
+    %orig;
+
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        self.hidden = YES;
+    } else {
+        self.hidden = NO;
+    }
+}
+
+%end
+
+%hook AWECommentShareSectionController
+
+- (CGSize)sizeForItemAtIndex:(NSInteger)index {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return CGSizeZero;
+    }
+    return %orig;
+}
+
+- (CGSize)sizeForHeaderWithCollectionViewSize:(CGSize)size {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return CGSizeZero;
+    }
+    return %orig;
+}
+
+- (void)configCell:(id)cell index:(NSInteger)index model:(id)model {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook AWECommentShareSectionViewModel
+
+- (double)sectionTotalHeight {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return 0.0;
+    }
+    return %orig;
+}
+
+- (void)fetchSectionDataSource {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return;
+    }
+    %orig;
+}
+
+%end
+
+// 41.7.0 适配：彻底过滤长按评论面板中的 IM 联系人分享栏与 UG 分享栏（Swift）
+%group DYYYCommentShareListVMGroup
+%hook HOOK_COMMENT_LONGPRESS_LIST_VM
+
+- (void)replaceBySectionViewModels:(id)models {
+    %orig(DYYYFilterCommentShareSectionModels(models));
+}
+
+- (void)updateBySectionViewModels:(id)models {
+    %orig(DYYYFilterCommentShareSectionModels(models));
+}
+
+- (void)updateBySectionViewModels:(id)models animated:(BOOL)animated {
+    %orig(DYYYFilterCommentShareSectionModels(models), animated);
+}
+
+- (void)appendSectionViewModels:(id)models {
+    %orig(DYYYFilterCommentShareSectionModels(models));
+}
+
+- (void)appendSectionViewModels:(id)models animated:(BOOL)animated {
+    %orig(DYYYFilterCommentShareSectionModels(models), animated);
+}
+
+- (void)insertSectionViewModel:(id)model atIndex:(long long)index {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"] && DYYYIsCommentShareSectionModel(model)) {
+        return;
+    }
+    %orig;
+}
+
+- (void)insertSectionViewModel:(id)model atIndex:(long long)index animated:(BOOL)animated {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"] && DYYYIsCommentShareSectionModel(model)) {
+        return;
+    }
+    %orig;
+}
+
+%end
+%end
+
+%group DYYYCommentShareIMVMGroup
+%hook HOOK_COMMENT_SHARE_IM_VM
+
+- (double)sectionTotalHeight {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return 0.0;
+    }
+    return %orig;
+}
+
+- (void)fetchSectionDataSource {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return;
+    }
+    %orig;
+}
+
+- (void)preloadSectionDataWithPageContext:(id)context {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return;
+    }
+    %orig;
+}
+
+%end
+%end
+
+%group DYYYCommentShareIMSCGroup
+%hook HOOK_COMMENT_SHARE_IM_SC
+
+- (CGSize)sizeForItemAtIndex:(long long)index model:(id)model collectionViewSize:(CGSize)size {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return CGSizeZero;
+    }
+    return %orig;
+}
+
+- (void)configCell:(id)cell index:(long long)index model:(id)model {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return;
+    }
+    %orig;
+}
+
+- (void)didBindSectionViewModel {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideCommentShareToFriends"]) {
+        return;
+    }
+    %orig;
+}
+
+%end
+%end
+
 %ctor {
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYUserAgreementAccepted"]) {
         %init;
@@ -1578,8 +1915,27 @@
 %end
 
 %ctor {
-    Class ownerClass = objc_getClass("AWECommentLongPressPanelSwiftImpl.CommentLongPressPanelNormalSectionViewModel");
+    Class ownerClass = DYYYResolveSwiftClass("AWECommentLongPressPanelSwiftImpl.CommentLongPressPanelNormalSectionViewModel",
+                                             "_TtC33AWECommentLongPressPanelSwiftImpl43CommentLongPressPanelNormalSectionViewModel");
     if (ownerClass) {
         %init(DYYYFilterSetterGroup, HOOK_TARGET_OWNER_CLASS = ownerClass);
+    }
+
+    Class listVMClass = DYYYResolveSwiftClass("AWECommentLongPressPanelSwiftImpl.AWECommentLongPressPanelListViewModel",
+                                              "_TtC33AWECommentLongPressPanelSwiftImpl37AWECommentLongPressPanelListViewModel");
+    if (listVMClass) {
+        %init(DYYYCommentShareListVMGroup, HOOK_COMMENT_LONGPRESS_LIST_VM = listVMClass);
+    }
+
+    Class imShareVMClass = DYYYResolveSwiftClass("AWEIMShareImpl.ShareCommentHorizontalSectionViewModel",
+                                                 "_TtC14AWEIMShareImpl38ShareCommentHorizontalSectionViewModel");
+    if (imShareVMClass) {
+        %init(DYYYCommentShareIMVMGroup, HOOK_COMMENT_SHARE_IM_VM = imShareVMClass);
+    }
+
+    Class imShareSCClass = DYYYResolveSwiftClass("AWEIMShareImpl.ShareCommentHorizontalSectionController",
+                                                 "_TtC14AWEIMShareImpl39ShareCommentHorizontalSectionController");
+    if (imShareSCClass) {
+        %init(DYYYCommentShareIMSCGroup, HOOK_COMMENT_SHARE_IM_SC = imShareSCClass);
     }
 }

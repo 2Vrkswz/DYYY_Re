@@ -12,4 +12,5 @@
 - (void)loadCityData;
 - (void)loadCountryData;
 + (void)fetchLocationWithGeonameId:(NSString *)geonameId completionHandler:(void (^)(NSDictionary *locationInfo, NSError *error))completionHandler;
++ (void)testGeonamesUsername:(NSString *)username completion:(void (^)(BOOL success, NSString *message))completion;
 @end

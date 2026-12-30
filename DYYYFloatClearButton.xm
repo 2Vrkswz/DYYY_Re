@@ -5,6 +5,7 @@
  * iOS Version: 16.5
  */
 #import "DYYYFloatSpeedButton.h"
+#import "DYYYFloatAutoPlayButton.h"
 #import "DYYYFloatClearButton.h"
 #import "DYYYUtils.h"
 #import <Foundation/Foundation.h>
@@ -65,14 +66,16 @@ static void findViewsOfClassHelper(UIView *view, Class viewClass, NSMutableArray
     }
 }
 UIWindow *getKeyWindow(void) {
-    UIWindow *keyWindow = nil;
+    UIWindow *activeWindow = [DYYYUtils getActiveWindow];
+    if (activeWindow) {
+        return activeWindow;
+    }
     for (UIWindow *window in [UIApplication sharedApplication].windows) {
         if (window.isKeyWindow) {
-            keyWindow = window;
-            break;
+            return window;
         }
     }
-    return keyWindow;
+    return [UIApplication sharedApplication].windows.firstObject;
 }
 
 static void DYYYApplyClearButtonHiddenState(HideUIButton *button, BOOL hidden) {
@@ -172,7 +175,7 @@ void initTargetClassNames(void) {
     NSMutableArray<NSString *> *list = [@[
         @"AWEHPTopBarCTAContainer", @"AWEHPDiscoverFeedEntranceView", @"AWELeftSideBarEntranceView", @"DUXBadge", @"AWEBaseElementView", @"AWEElementStackView", @"AWEPlayInteractionDescriptionLabel",
         @"AWEUserNameLabel", @"ACCEditTagStickerView", @"AWEFeedTemplateAnchorView", @"AWESearchFeedTagView", @"AWEPlayInteractionSearchAnchorView", @"AFDRecommendToFriendTagView",
-        @"AWELandscapeFeedEntryView", @"AWEFeedAnchorContainerView", @"AFDAIbumFolioView", @"DUXPopover", @"AWEMixVideoPanelMoreView", @"AWEHotSearchInnerBottomView", @"AWEHPSegmentControlScrollView"
+        @"AWELandscapeFeedEntryView", @"AWEFeedAnchorContainerView", @"AFDAlbumFolioView", @"DUXPopover", @"AWEMixVideoPanelMoreView", @"AWEHotSearchInnerBottomView", @"AWEHPSegmentControlScrollView"
     ] mutableCopy];
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideTabBar"]) {
         [list addObject:@"AWENormalModeTabBar"];
@@ -180,6 +183,7 @@ void initTargetClassNames(void) {
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideDanmaku"]) {
         [list addObject:@"AWEVideoPlayDanmakuContainerView"];
         [list addObject:@"AWEDanmakuContainerView"];
+        [list addObject:@"DDanmakuPlayerView"];
     }
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideSlider"]) {
         [list addObject:@"AWEStoryProgressSlideView"];
@@ -423,6 +427,7 @@ void initTargetClassNames(void) {
         return;
     [self resetFadeTimer];
     if (!self.isElementsHidden) {
+        initTargetClassNames();
         [self hideUIElements];
         self.isElementsHidden = YES;
         self.selected = YES;
@@ -431,6 +436,7 @@ void initTargetClassNames(void) {
         if (hideSpeed) {
             hideSpeedButton();
         }
+        updateAutoPlayButtonVisibility();
     } else {
         forceResetAllUIElements();
         [self restoreAWEPlayInteractionProgressContainerView];
@@ -442,6 +448,7 @@ void initTargetClassNames(void) {
         if (hideSpeed) {
             showSpeedButton();
         }
+        updateAutoPlayButtonVisibility();
     }
 }
 
@@ -522,7 +529,17 @@ void initTargetClassNames(void) {
     }
 }
 - (void)findAndHideViews:(NSArray *)classNames {
-    for (UIWindow *window in [UIApplication sharedApplication].windows) {
+    NSMutableArray<UIWindow *> *windowsToScan = [NSMutableArray array];
+    UIWindow *activeWin = getKeyWindow();
+    if (activeWin) {
+        [windowsToScan addObject:activeWin];
+    }
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (![windowsToScan containsObject:w]) {
+            [windowsToScan addObject:w];
+        }
+    }
+    for (UIWindow *window in windowsToScan) {
         for (NSString *className in classNames) {
             Class viewClass = NSClassFromString(className);
             if (!viewClass)
@@ -560,6 +577,7 @@ void initTargetClassNames(void) {
     if (hideSpeed) {
         showSpeedButton();
     }
+    updateAutoPlayButtonVisibility();
 }
 - (void)dealloc {
     [self stopTimers];

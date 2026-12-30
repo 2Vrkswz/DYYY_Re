@@ -10,8 +10,10 @@
 @property(nonatomic, strong) NSTimer *statusCheckTimer;
 @property(nonatomic, strong) NSTimer *fadeTimer;
 @property(nonatomic, assign) CGFloat originalAlpha;
+@property(nonatomic, strong) UIImageView *customIconImageView;
 - (void)saveButtonPosition;
 - (void)loadSavedPosition;
+- (void)loadCustomIcon;
 - (void)resetButtonState;
 - (void)toggleLockState;
 - (void)resetFadeTimer;

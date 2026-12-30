@@ -1,29 +1,37 @@
-name: build deb
+name: Build DYYY_Re
 
 on:
   push:
     branches-ignore:
       - dev
+    tags:
+      - "v*"
   pull_request:
     branches-ignore:
       - dev
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: macos-latest
 
     steps:
-      - uses: actions/checkout@v4.2.2
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           submodules: true
 
-      - name: Check cache
+      - name: Compute Theos cache key
         run: |
-          echo upstream_heads=`git ls-remote https://github.com/roothide/theos | head -n 1 | cut -f 1`-`git ls-remote https://github.com/theos/sdks | head -n 1 | cut -f 1` >> $GITHUB_ENV
+          UPSTREAM_THEOS=$(git ls-remote https://github.com/roothide/theos | head -n 1 | cut -f 1)
+          UPSTREAM_SDKS=$(git ls-remote https://github.com/theos/sdks | head -n 1 | cut -f 1)
+          echo "upstream_heads=${UPSTREAM_THEOS}-${UPSTREAM_SDKS}" >> "$GITHUB_ENV"
 
-      - name: Use cache
-        id: cache
-        uses: actions/cache@v4.2.1
+      - name: Restore Theos cache
+        uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/theos
           key: ${{ runner.os }}-${{ env.upstream_heads }}
@@ -33,17 +41,39 @@ jobs:
 
       - name: Setup GNU Make
         run: |
-          echo "$(brew --prefix)/opt/make/libexec/gnubin" >> $GITHUB_PATH
+          echo "$(brew --prefix)/opt/make/libexec/gnubin" >> "$GITHUB_PATH"
 
-      - name: Build package
+      - name: Build .deb packages (rootful / rootless / roothide)
         run: |
-          rm -f packages/*
-          make package FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
-          make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
-          make package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
+          rm -rf packages release_assets
+          mkdir -p release_assets
+          make clean package FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
+          make clean package SCHEME=rootless FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
+          make clean package SCHEME=roothide FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
+          cp packages/*.deb release_assets/
 
-      - name: Upload specific Deb packages
-        uses: actions/upload-artifact@v4.6.0
+      - name: Extract standalone arm64 dylib for sideload/self-sign
+        run: |
+          VERSION=$(grep '^Version:' control | awk '{print $2}')
+          ROOTFUL_DEB=$(ls packages/*iphoneos-arm.deb | head -n 1)
+          mkdir -p /tmp/dyyy_extract
+          dpkg-deb -x "$ROOTFUL_DEB" /tmp/dyyy_extract
+          SRC_DYLIB=$(find /tmp/dyyy_extract -name "*.dylib" | head -n 1)
+          OUT_DYLIB="release_assets/DYYY_Re.${VERSION}.dylib"
+          cp "$SRC_DYLIB" "$OUT_DYLIB"
+          install_name_tool -id "@rpath/DYYY_Re.${VERSION}.dylib" "$OUT_DYLIB"
+          codesign -f -s - "$OUT_DYLIB"
+          ls -lh release_assets/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: DYYY
-          path: ${{ github.workspace }}/packages/*.deb
+          name: DYYY_Re-artifacts
+          path: release_assets/*
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release_assets/*

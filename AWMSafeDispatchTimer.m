@@ -77,8 +77,12 @@ static const void *kAWMSafeDispatchTimerSpecificKey = &kAWMSafeDispatchTimerSpec
 }
 
 - (void)cancel {
+    __weak __typeof(self) weakSelf = self;
     dispatch_async(self.synchronizationQueue, ^{
-      [self cancelLocked];
+      __strong __typeof(weakSelf) strongSelf = weakSelf;
+      if (strongSelf) {
+          [strongSelf cancelLocked];
+      }
     });
 }
 
@@ -114,10 +118,21 @@ static const void *kAWMSafeDispatchTimerSpecificKey = &kAWMSafeDispatchTimerSpec
 }
 
 - (void)dealloc {
-    if (self.synchronizationQueue) {
-        dispatch_queue_set_specific(self.synchronizationQueue, kAWMSafeDispatchTimerSpecificKey, NULL, NULL);
+    if (_synchronizationQueue) {
+        dispatch_queue_set_specific(_synchronizationQueue, kAWMSafeDispatchTimerSpecificKey, NULL, NULL);
     }
-    [self cancel];
+    // 在 dealloc 中严禁通过 dispatch_async 捕获 self，直接同步取消底层 timer 避免 ARC 崩溃
+    dispatch_source_t timer = _internalTimer;
+    _internalHandler = nil;
+    _internalTimer = nil;
+    if (timer) {
+        dispatch_source_set_event_handler(timer, ^{});
+        if (_resumed) {
+            dispatch_source_cancel(timer);
+            _resumed = NO;
+        }
+    }
+    _running = NO;
 }
 
 @end

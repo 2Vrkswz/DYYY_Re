@@ -89,6 +89,10 @@
         if (huamiGithubRange.location != NSNotFound) {
             [attributedString addAttribute:NSLinkAttributeName value:@"https://github.com/huami1314/DYYY" range:huamiGithubRange];
         }
+        NSRange zaneTGChannel = [message rangeOfString:@"适配发布频道 @Zanedev_1"];
+        if (zaneTGChannel.location != NSNotFound) {
+            [attributedString addAttribute:NSLinkAttributeName value:@"https://t.me/Zanedev_1" range:zaneTGChannel];
+        }
         NSRange huamiTGGroup = [message rangeOfString:@"Telegram @huamidev"];
         if (huamiTGGroup.location != NSNotFound) {
             [attributedString addAttribute:NSLinkAttributeName value:@"https://t.me/huamidev" range:huamiTGGroup];

@@ -1,7 +1,14 @@
 .theos
 packages
+build
 .DS_Store
+*.dylib
+*.deb
+*.ipa
 Aweme
 Makefile.local
 headers
+Dump_Old
+Dump_New
 .vscode/
+.idea/

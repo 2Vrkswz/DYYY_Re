@@ -172,25 +172,28 @@ void updateSpeedButtonVisibility() {
     self = [super initWithFrame:frame];
     if (self) {
         self.accessibilityLabel = @"DYYYSpeedSwitchButton";
-        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.1];
+        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
         self.layer.cornerRadius = frame.size.width / 2;
         self.layer.masksToBounds = YES;
         self.layer.borderWidth = 1.0;
-        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.2].CGColor;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.45].CGColor;
 
-        [self setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.3] forState:UIControlStateNormal];
-        self.titleLabel.font = [UIFont boldSystemFontOfSize:15];
-
-        self.layer.shadowColor = [UIColor blackColor].CGColor;
-        self.layer.shadowOffset = CGSizeMake(0, 2);
-        self.layer.shadowOpacity = 0.2;
+        [self setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        self.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+        self.titleLabel.adjustsFontSizeToFitWidth = YES;
+        self.titleLabel.minimumScaleFactor = 0.7;
+        self.titleLabel.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.titleLabel.layer.shadowOffset = CGSizeMake(0, 1);
+        self.titleLabel.layer.shadowOpacity = 0.65;
+        self.titleLabel.layer.shadowRadius = 1.5;
 
         self.userInteractionEnabled = YES;
         self.isResponding = YES;
 
-        self.originalAlpha = 1.0;
-        self.alpha = 0.5;
+        self.originalAlpha = 0.95;
+        self.alpha = 0.8;
 
+        [self loadCustomIcon];
         [self resetFadeTimer];
         [self ensureStatusCheckTimerRunning];
 
@@ -201,6 +204,57 @@ void updateSpeedButtonVisibility() {
         self.justToggledLock = NO;
     }
     return self;
+}
+
+- (void)loadCustomIcon {
+    NSString *documentsPath = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *iconPath = [documentsPath stringByAppendingPathComponent:@"DYYY/beisu.gif"];
+    NSData *imgData = [NSData dataWithContentsOfFile:iconPath];
+
+    if (imgData.length > 0) {
+        if (!self.customIconImageView) {
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:self.bounds];
+            iv.contentMode = UIViewContentModeScaleAspectFill;
+            iv.clipsToBounds = YES;
+            iv.userInteractionEnabled = NO;
+            iv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [self insertSubview:iv atIndex:0];
+            self.customIconImageView = iv;
+        }
+        self.customIconImageView.frame = self.bounds;
+        self.customIconImageView.hidden = NO;
+
+        NSArray<UIImage *> *frames = nil;
+        CGFloat totalDuration = 0.0;
+        BOOL hasFrames = [DYYYUtils framesFromAnimatedData:imgData
+                                                     scale:[UIScreen mainScreen].scale
+                                                    images:&frames
+                                             totalDuration:&totalDuration];
+        if (hasFrames && frames.count > 1) {
+            self.customIconImageView.image = nil;
+            self.customIconImageView.animationImages = frames;
+            self.customIconImageView.animationDuration = totalDuration > 0 ? totalDuration : 1.0;
+            self.customIconImageView.animationRepeatCount = 0;
+            [self.customIconImageView startAnimating];
+        } else {
+            [self.customIconImageView stopAnimating];
+            self.customIconImageView.animationImages = nil;
+            UIImage *staticImg = (hasFrames && frames.count > 0) ? frames.firstObject : [UIImage imageWithData:imgData];
+            self.customIconImageView.image = staticImg;
+        }
+
+        self.backgroundColor = [UIColor clearColor];
+        self.layer.borderWidth = 0.0;
+    } else {
+        if (self.customIconImageView) {
+            [self.customIconImageView stopAnimating];
+            [self.customIconImageView removeFromSuperview];
+            self.customIconImageView = nil;
+        }
+        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+        self.layer.borderWidth = 1.0;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.45].CGColor;
+    }
 }
 - (void)setupGestureRecognizers {
     for (UIGestureRecognizer *recognizer in [self.gestureRecognizers copy]) {
@@ -346,7 +400,7 @@ void updateSpeedButtonVisibility() {
                                                              }
                                                              [UIView animateWithDuration:0.3
                                                                               animations:^{
-                                                                                strongSelf.alpha = 0.5;
+                                                                                strongSelf.alpha = 0.65;
                                                                               }];
                                                              strongSelf.fadeTimer = nil;
                                                            }];
@@ -406,6 +460,12 @@ void updateSpeedButtonVisibility() {
 
     if (centerXPercent > 0 && centerYPercent > 0 && self.superview) {
         self.center = CGPointMake(centerXPercent * self.superview.bounds.size.width, centerYPercent * self.superview.bounds.size.height);
+    } else if (self.superview) {
+        CGFloat w = self.superview.bounds.size.width;
+        CGFloat h = self.superview.bounds.size.height;
+        if (w > 0 && h > 0) {
+            self.center = CGPointMake(w - self.frame.size.width / 2.0 - 12.0, h * 0.42);
+        }
     }
 }
 

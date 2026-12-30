@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 #import "DYYYImagePickerDelegate.h"
 #import "DYYYUtils.h"
+#import "CityManager.h"
 
 #import "DYYYAboutDialogView.h"
 #import "DYYYCustomInputView.h"
@@ -58,11 +59,12 @@
               @"DYYYEnableArea" : @[ @"DYYYGeonamesUsername", @"DYYYLabelColor", @"DYYYEnableRandomGradient" ],
               @"DYYYShowScheduleDisplay" : @[ @"DYYYScheduleStyle", @"DYYYProgressLabelColor", @"DYYYTimelineVerticalPosition" ],
               @"DYYYEnableNotificationTransparency" : @[ @"DYYYNotificationCornerRadius" ],
-              @"DYYYEnableFloatSpeedButton" : @[ @"DYYYAutoRestoreSpeed", @"DYYYSpeedButtonShowX", @"DYYYSpeedButtonSize", @"DYYYSpeedSettings" ],
+              @"DYYYEnableFloatSpeedButton" : @[ @"DYYYAutoRestoreSpeed", @"DYYYSpeedButtonShowX", @"DYYYSpeedButtonSize", @"DYYYSpeedButtonIcon", @"DYYYSpeedSettings" ],
               @"DYYYEnableFloatClearButton" : @[
                   @"DYYYClearButtonIcon", @"DYYYEnableFloatClearButtonSize", @"DYYYRemoveTimeProgress", @"DYYYHideTimeProgress", @"DYYYHideDanmaku", @"DYYYHideSlider", @"DYYYHideTabBar",
-                  @"DYYYHideSpeed", @"DYYYHideChapter"
+                  @"DYYYHideSpeed", @"DYYYHideAutoPlay", @"DYYYHideChapter"
               ],
+              @"DYYYEnableFloatAutoPlayButton" : @[ @"DYYYAutoPlayButtonInRightStack", @"DYYYAutoPlayButtonSize", @"DYYYAutoPlayButtonIcon", @"DYYYAutoPlayButtonOnIcon" ],
               @"DYYYEnableModernPanel" : @[ @"DYYYLongPressPanelBlur", @"DYYYLongPressPanelDark" ],
               @"DYYYEnableDoubleTapMenu" : @[ @"DYYYDoubleTapMenuSettings" ],
           },
@@ -86,6 +88,8 @@
               @"DYYYSkipAllLive" : @[ @"DYYYSkipLive" ],
               @"DYYYHideEntry" : @[ @"DYYYRemoveEntry" ],
               @"DYYYRemoveEntry" : @[ @"DYYYHideEntry" ],
+              @"DYYYHideLeftSideBar" : @[ @"DYYYHideLeftSideBarVisual" ],
+              @"DYYYHideLeftSideBarVisual" : @[ @"DYYYHideLeftSideBar" ],
           },
 
           // ===== 互斥激活配置 =====
@@ -490,6 +494,16 @@ static NSArray *allSettingsViewControllers(void) {
                                [self updateDependentItemsForSetting:@"DYYYInterfaceDownload" value:text];
                            }
 
+                           if ([item.identifier isEqualToString:@"DYYYGeonamesUsername"]) {
+                               NSString *trimmedUser = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                               if (trimmedUser.length > 0) {
+                                   [DYYYUtils showToast:@"正在测试 GeoNames 连通性..."];
+                                   [CityManager testGeonamesUsername:trimmedUser completion:^(BOOL success, NSString *message) {
+                                     [DYYYUtils showToast:message];
+                                   }];
+                               }
+                           }
+
                            [self handleConflictsAndDependenciesForSetting:item.identifier isEnabled:(text.length > 0)];
 
                            [item refreshCell];
@@ -669,7 +683,9 @@ static void showIconOptionsDialog(NSString *title, UIImage *previewImage, NSStri
     });
 
     AWESettingsViewModel *viewModel = [[NSClassFromString(@"AWESettingsViewModel") alloc] init];
-    viewModel.colorStyle = 0;
+    if ([viewModel respondsToSelector:@selector(setColorStyle:)]) {
+        viewModel.colorStyle = 0;
+    }
     viewModel.sectionDataArray = sectionsArray;
     objc_setAssociatedObject(settingsVC, &kViewModelKey, viewModel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
