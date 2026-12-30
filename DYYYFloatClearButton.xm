@@ -102,18 +102,15 @@ static void DYYYApplyClearButtonHiddenState(HideUIButton *button, BOOL hidden) {
 }
 
 static BOOL DYYYShouldHideClearButton(void) {
-    BOOL clearModeActive = (hideButton && hideButton.isElementsHidden);
-    if (clearModeActive) {
-        if (!isAppActive) {
-            return YES;
-        }
-        return clearButtonForceHidden;
-    }
     if (!isAppActive) {
         return YES;
     }
     if (!dyyyInteractionViewVisible) {
         return YES;
+    }
+    BOOL clearModeActive = (hideButton && hideButton.isElementsHidden);
+    if (clearModeActive) {
+        return clearButtonForceHidden;
     }
     if (dyyyCommentViewVisible) {
         return YES;

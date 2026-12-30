@@ -1389,7 +1389,19 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
             @"title" : @"启用首页全屏",
             @"detail" : @"",
             @"cellType" : @6,
-            @"imageName" : @"ic_fullscreen_outlined_16"}
+            @"imageName" : @"ic_fullscreen_outlined_16"},
+          @{@"identifier" : @"DYYYPauseVideoWhenCommentOpen",
+            @"title" : @"评论区自动暂停",
+            @"subTitle" : @"打开评论区时自动暂停视频播放，关闭评论区后自动恢复",
+            @"detail" : @"",
+            @"cellType" : @37,
+            @"imageName" : @"ic_play_outlined_12"},
+          @{@"identifier" : @"DYYYDisableVisitorRecord",
+            @"title" : @"禁止上传访客记录",
+            @"subTitle" : @"访问他人主页或浏览视频时拦截访客记录上报请求",
+            @"detail" : @"",
+            @"cellType" : @37,
+            @"imageName" : @"ic_eyeslash_outlined_16"}
       ];
 
       for (NSDictionary *dict in miscellaneousSettings) {
@@ -2297,6 +2309,12 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
           @{@"identifier" : @"DYYYHideCommentDiscover",
             @"title" : @"移除评论区顶部AI解析",
             @"subTitle" : @"移除评论区顶部的 AI 解析 Tab 与 AI 总结提示",
+            @"detail" : @"",
+            @"cellType" : @37,
+            @"imageName" : @"ic_eyeslash_outlined_16"},
+          @{@"identifier" : @"DYYYHideCommentPublishWork",
+            @"title" : @"移除评论去发布作品",
+            @"subTitle" : @"隐藏发布评论后在评论时间旁出现的「去发布作品」引导入口",
             @"detail" : @"",
             @"cellType" : @37,
             @"imageName" : @"ic_eyeslash_outlined_16"},

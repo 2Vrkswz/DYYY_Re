@@ -160,15 +160,15 @@ static BOOL DYYYShouldHideFloatingAutoPlayButton(void) {
     if ([defaults boolForKey:@"DYYYAutoPlayButtonInRightStack"]) {
         return YES;
     }
+    if (!dyyyInteractionViewVisible) {
+        return YES;
+    }
     BOOL clearModeActive = (hideButton && hideButton.isElementsHidden);
     if (clearModeActive) {
         if ([defaults boolForKey:@"DYYYHideAutoPlay"]) {
             return YES;
         }
         return autoPlayButtonForceHidden;
-    }
-    if (!dyyyInteractionViewVisible) {
-        return YES;
     }
     if (dyyyCommentViewVisible) {
         return YES;

@@ -432,6 +432,60 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 
 @interface AWEDProgressCoreContainer : NSObject
 @property(retain, nonatomic) id progressSlider;
+- (BOOL)isNeedHiddenProgressSliderUnderView;
+@end
+
+@interface AWEDProgressFeedContainer : NSObject
+@property(retain, nonatomic) UIView *progressSliderUnderView;
+- (BOOL)progressV4NeedUnderViewBackgroundColorBlack;
+- (BOOL)shouldUseTransparentProgressSliderUnderView;
+- (BOOL)shouldRemoveProgressSliderUnderView;
+- (BOOL)shouldHideProgressSliderUnderViewByAdapter;
+- (BOOL)isNeedHiddenProgressSliderUnderView;
+- (void)setProgressUnderViewColor;
+- (void)refreshProgressUnderViewColorIfNeeded;
+- (void)viewDidAppear;
+- (void)setupProgressContainer;
+@end
+
+@interface AWEDProgressStateChangeContainer : NSObject
+- (id)progressSliderUnderView;
+- (BOOL)isNeedHiddenProgressSliderUnderView;
+- (void)updateProgressSliderUnderView;
+@end
+
+@interface AWEDProgressUIContainer : NSObject
+@property(retain, nonatomic) UIView *gradientBackgroundView;
+- (void)showGradientBackgroundView;
+- (double)transparentBottomBarOverlayHeight;
+@end
+
+@interface AWEProfileRecordHelper : NSObject
++ (void)postProfileRecordWithParams:(id)params;
++ (void)postProfileRecordWithParams:(id)params completionBlock:(id)block;
++ (void)postProfileRecordWithKey:(id)key valueDic:(id)dic;
++ (void)postProfileRecordWithKey:(id)key valueDic:(id)dic completionBlock:(id)block;
+@end
+
+@interface AWENetworkRequest : NSObject
+@property(retain, nonatomic) NSString *urlString;
+@property(retain, nonatomic) NSDictionary *params;
+@end
+
+@interface AWENetworkService : NSObject
++ (id)requestWithRequest:(AWENetworkRequest *)request;
++ (id)_requestWithRequest:(AWENetworkRequest *)request;
++ (id)postWithURLString:(NSString *)urlstring params:(id)params completion:(id)completion;
++ (id)postWithURLString:(NSString *)urlstring params:(id)params headers:(id)headers completion:(id)completion;
++ (id)postWithURLString:(NSString *)urlstring params:(id)params modelClass:(Class)modelClass completion:(id)completion;
++ (id)postWithURLString:(NSString *)urlstring params:(id)params responseBlock:(id)responseBlock completionBlock:(id)completionBlock;
++ (id)postWithURLString:(NSString *)urlstring params:(id)params needCommonParams:(BOOL)needCommonParams completion:(id)completion;
+@end
+
+@interface AFDFastReplyView : UIView
+@end
+
+@interface AWECommentInputFastEmojiBar : UIStackView
 @end
 
 @interface AWEAdAvatarView : UIView
@@ -439,14 +493,29 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @end
 
 @interface AWETabBarSkinContainerView : UIView
+- (void)updateWithLightProgress:(double)progress;
+- (void)p_updateSkinHiddenState;
 @end
 
 @interface AWETabBarElementContainerView : UIView
 @end
 
+@interface AWENormalModeTabBarBlurView : UIView
+@end
+
+@interface AWENormalModeTabBarGradientView : UIView
+@end
+
 @interface AWENormalModeTabBar : UIView
 @property(nonatomic, assign, readonly) UITabBarController *yy_viewController;
 @property(retain, nonatomic) AWETabBarSkinContainerView *skinContainerView;
+@property(retain, nonatomic) UIView *backgroundView;
+@property(retain, nonatomic) UIImageView *darkBackgroundImageView;
+@property(retain, nonatomic) UIImageView *lightBackgroundImageView;
+@property(retain, nonatomic) UIView *separatorLine;
+@property(retain, nonatomic) UIView *compactModeBackgroundView;
+@property(retain, nonatomic) UIView *customCoverView;
+@property(retain, nonatomic) AWENormalModeTabBarBlurView *awe_blurView;
 - (void)initializeOriginalTabBarHeight;
 @end
 
@@ -549,6 +618,27 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @end
 
 @interface CommentInputContainerView : UIView
+@end
+
+@interface AWERLVirtualView : NSObject
+@property(retain, nonatomic) UIColor *backgroundColor;
+- (void)__updateMountedView:(id)view context:(id)context;
+- (void)updateAttributesForRenderedView:(id)view;
+@end
+
+@interface AWERLVirtualLabel : AWERLVirtualView
+- (void)setText:(NSString *)text;
+@end
+
+@interface AWECommentPanelListSwiftImpl_CommentBaseFooterView : UIView
+- (void)onAWEUIThemeChange;
+@end
+
+@interface AWECommentInputViewSwiftImpl_CommentInputViewMiddleContainer : UIView
+@end
+
+@interface AWECommentInputViewSwiftImpl_CommentInputTextView : UIView
+@property(retain, nonatomic) UITextView *internalTextView;
 @end
 
 @interface AWELongPressPanelTableViewController : UIViewController
@@ -1348,6 +1438,10 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @interface AWENormalModeTabBarController : UIViewController
 @property(nonatomic, strong) AWENormalModeTabBar *awe_tabBar;
 - (void)handleApplicationWillEnterForeground:(NSNotification *)notification;
+- (BOOL)selectedItemTypeShouldShouldTabBarBackgroundColorFill;
+- (void)setTabBarBackgroundColorFill:(BOOL)fill animated:(BOOL)animated;
+- (void)setTabBarBackgroundColorFill:(BOOL)fill animated:(BOOL)animated fromStack:(BOOL)stack;
+- (void)updateTabBarButtonStatusesWithSelectedButton:(id)button;
 @end
 
 @interface AWELeftSideBarWeatherLabel : UILabel

@@ -873,20 +873,27 @@ static void DYYYApplyDisplayLocationToLabel(UILabel *label, NSString *displayLoc
     }
 }
 
-static BOOL DYYYIsFlatCommentBgColor(UIColor *color) {
-    if (!color) {
++ (BOOL)isFlatCommentBackgroundColor:(UIColor *)color forView:(UIView *)view {
+    if (!color || color == [UIColor clearColor]) {
         return NO;
     }
+    UIColor *resolved = color;
+    if (@available(iOS 13.0, *)) {
+        UITraitCollection *tc = view ? view.traitCollection : [UITraitCollection currentTraitCollection];
+        if (tc) {
+            resolved = [color resolvedColorWithTraitCollection:tc];
+        }
+    }
     CGFloat r = 0, g = 0, b = 0, a = 0;
-    BOOL converted = [color getRed:&r green:&g blue:&b alpha:&a];
+    BOOL converted = [resolved getRed:&r green:&g blue:&b alpha:&a];
     if (!converted) {
         CGFloat w = 0;
-        if ([color getWhite:&w alpha:&a]) {
+        if ([resolved getWhite:&w alpha:&a]) {
             r = g = b = w;
             converted = YES;
         }
     }
-    if (!converted || a < 0.75) {
+    if (!converted || a < 0.65) {
         return NO;
     }
     CGFloat maxC = MAX(r, MAX(g, b));
@@ -895,8 +902,8 @@ static BOOL DYYYIsFlatCommentBgColor(UIColor *color) {
     if ((maxC - minC) > 0.06) {
         return NO;
     }
-    BOOL isFlatWhite = (r >= 0.88 && g >= 0.88 && b >= 0.88);
-    BOOL isFlatDark = (r <= 0.18 && g <= 0.18 && b <= 0.18);
+    BOOL isFlatWhite = (r >= 0.85 && g >= 0.85 && b >= 0.85);
+    BOOL isFlatDark = (r <= 0.20 && g <= 0.20 && b <= 0.20);
     return isFlatWhite || isFlatDark;
 }
 
@@ -905,11 +912,11 @@ static BOOL DYYYClearFlatBackgroundIfNeeded(UIView *v) {
         return NO;
     }
     BOOL matched = NO;
-    if (v.backgroundColor && DYYYIsFlatCommentBgColor(v.backgroundColor)) {
+    if (v.backgroundColor && [DYYYUtils isFlatCommentBackgroundColor:v.backgroundColor forView:v]) {
         matched = YES;
     } else if (v.layer.backgroundColor) {
         UIColor *layerColor = [UIColor colorWithCGColor:v.layer.backgroundColor];
-        if (DYYYIsFlatCommentBgColor(layerColor)) {
+        if ([DYYYUtils isFlatCommentBackgroundColor:layerColor forView:v]) {
             matched = YES;
         }
     }
@@ -920,11 +927,118 @@ static BOOL DYYYClearFlatBackgroundIfNeeded(UIView *v) {
     v.layer.backgroundColor = [UIColor clearColor].CGColor;
     v.opaque = NO;
     v.layer.opaque = NO;
-    if (![v isKindOfClass:[UILabel class]] && ![v isKindOfClass:[UIButton class]]) {
-        [v setNeedsDisplay];
-        [v.layer setNeedsDisplay];
-    }
+    [v setNeedsDisplay];
+    [v.layer setNeedsDisplay];
     return YES;
+}
+
+static void DYYYClearViewTreeTransparent(UIView *root) {
+    if (!root) {
+        return;
+    }
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    NSInteger visited = 0;
+    while (queue.count > 0 && visited < 120) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        visited++;
+        if ([v isKindOfClass:[UIVisualEffectView class]] || [v isKindOfClass:[UIImageView class]]) {
+            continue;
+        }
+        v.backgroundColor = [UIColor clearColor];
+        v.layer.backgroundColor = [UIColor clearColor].CGColor;
+        v.opaque = NO;
+        v.layer.opaque = NO;
+        for (UIView *sub in v.subviews) {
+            [queue addObject:sub];
+        }
+    }
+}
+
++ (void)styleCommentInputContainerForBlur:(UIView *)containerView {
+    if (!containerView) {
+        return;
+    }
+
+    // 排除弹幕输入框，避免破坏弹幕发送栏样式
+    NSMutableArray<UIView *> *checkQueue = [NSMutableArray arrayWithObject:containerView];
+    NSInteger checked = 0;
+    while (checkQueue.count > 0 && checked < 160) {
+        UIView *cur = checkQueue.firstObject;
+        [checkQueue removeObjectAtIndex:0];
+        checked++;
+        if ([cur isKindOfClass:[UILabel class]]) {
+            NSString *txt = ((UILabel *)cur).text;
+            if (txt && [txt containsString:@"弹幕"]) {
+                return;
+            }
+        }
+        for (UIView *sub in cur.subviews) {
+            [checkQueue addObject:sub];
+        }
+    }
+
+    BOOL isDarkMode = [self isDarkMode];
+    UIColor *pillTint = isDarkMode ? [UIColor colorWithWhite:1.0 alpha:0.12] : [UIColor colorWithWhite:0.0 alpha:0.07];
+
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:containerView];
+    NSInteger visited = 0;
+    const NSInteger maxNodes = 400;
+
+    while (queue.count > 0 && visited < maxNodes) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        visited++;
+
+        // 移除此前叠加在输入框上的额外毛玻璃，避免与评论区主面板毛玻璃双重叠加产生灰带
+        if ([v isKindOfClass:[UIVisualEffectView class]] && v.tag == 999) {
+            [v removeFromSuperview];
+            continue;
+        }
+        if ([v isKindOfClass:[UIVisualEffectView class]] || [v isKindOfClass:[UIImageView class]]) {
+            continue;
+        }
+
+        NSString *clsName = NSStringFromClass([v class]) ?: @"";
+        BOOL isTextInputNode = ([v isKindOfClass:[UITextView class]] ||
+                                [v isKindOfClass:[UITextField class]] ||
+                                [clsName containsString:@"CommentInputTextView"] ||
+                                [clsName containsString:@"GrowingTextView"]);
+        if (isTextInputNode) {
+            // 彻底清除输入文本区域及其 placeholder/intentLabel 的矩形浅灰/白色背景块
+            DYYYClearViewTreeTransparent(v);
+            continue;
+        }
+
+        // 输入框外层的圆角胶囊底托（backgroundBGView）：改为柔和半透明，避免出现硬白块或与主毛玻璃割裂
+        BOOL isInputPill = (v.layer.cornerRadius >= 12.0 &&
+                            v.bounds.size.height >= 24.0 &&
+                            v.bounds.size.height <= 56.0 &&
+                            v.bounds.size.width >= 100.0);
+        if (isInputPill) {
+            v.backgroundColor = pillTint;
+            v.layer.backgroundColor = pillTint.CGColor;
+            v.opaque = NO;
+            v.layer.opaque = NO;
+        } else if (v == containerView ||
+                   [v isKindOfClass:[UILabel class]] ||
+                   [clsName containsString:@"MiddleContainer"] ||
+                   [clsName containsString:@"Container"] ||
+                   [self isFlatCommentBackgroundColor:v.backgroundColor forView:v] ||
+                   (v.bounds.size.width >= 150.0 && v.bounds.size.height >= 20.0)) {
+            BOOL isSmallBadge = (v.layer.cornerRadius >= 2.0 && v.bounds.size.height > 0.0 && v.bounds.size.height <= 36.0 && v.bounds.size.width < 100.0);
+            if (!isSmallBadge) {
+                v.backgroundColor = [UIColor clearColor];
+                v.layer.backgroundColor = [UIColor clearColor].CGColor;
+                v.opaque = NO;
+                v.layer.opaque = NO;
+            }
+        }
+
+        for (UIView *sub in v.subviews) {
+            [queue addObject:sub];
+        }
+    }
 }
 
 + (void)clearCommentCellLabelBackgroundsInView:(UIView *)cellView {
@@ -963,10 +1077,16 @@ static BOOL DYYYClearFlatBackgroundIfNeeded(UIView *v) {
             continue;
         }
 
-        // 保留圆角胶囊按钮/标签（如圆角输入框或胶囊徽标）
-        BOOL isPillBadge = (v.layer.cornerRadius >= 6.0 && v.bounds.size.height > 0.0 && v.bounds.size.height <= 46.0);
+        // 保留圆角胶囊按钮/标签（如「作者」「我」「置顶」圆角徽标或圆角按钮）
+        BOOL isPillBadge = (v.layer.cornerRadius >= 2.0 && v.bounds.size.height > 0.0 && v.bounds.size.height <= 46.0);
         if (!isPillBadge) {
             DYYYClearFlatBackgroundIfNeeded(v);
+            if ([v isKindOfClass:[UIButton class]]) {
+                UILabel *titleLbl = ((UIButton *)v).titleLabel;
+                if (titleLbl && titleLbl.layer.cornerRadius < 2.0) {
+                    DYYYClearFlatBackgroundIfNeeded(titleLbl);
+                }
+            }
         }
 
         for (UIView *sub in v.subviews) {
@@ -994,9 +1114,17 @@ static BOOL DYYYClearFlatBackgroundIfNeeded(UIView *v) {
         if (v.superview && [v.superview isKindOfClass:[UIVisualEffectView class]]) {
             continue;
         }
-        if ([v isKindOfClass:[UIImageView class]] ||
-            [v isKindOfClass:[UITextField class]] ||
-            [v isKindOfClass:[UITextView class]]) {
+        if ([v isKindOfClass:[UIImageView class]]) {
+            continue;
+        }
+
+        NSString *clsName = NSStringFromClass([v class]) ?: @"";
+        if ([clsName containsString:@"CommentInputContainerView"] ||
+            [clsName containsString:@"CommentInputViewMiddleContainer"]) {
+            [self styleCommentInputContainerForBlur:v];
+            continue;
+        }
+        if ([v isKindOfClass:[UITextField class]] || [v isKindOfClass:[UITextView class]]) {
             continue;
         }
 
@@ -1016,11 +1144,13 @@ static BOOL DYYYClearFlatBackgroundIfNeeded(UIView *v) {
             }
         } else if ([v isKindOfClass:[UICollectionViewCell class]] ||
                    [v isKindOfClass:[UICollectionReusableView class]] ||
-                   [v isKindOfClass:[UITableViewCell class]]) {
+                   [v isKindOfClass:[UITableViewCell class]] ||
+                   [v isKindOfClass:[UITableViewHeaderFooterView class]] ||
+                   [clsName containsString:@"CommentBaseFooterView"]) {
             [self clearCommentCellLabelBackgroundsInView:v];
             continue;
         } else if ([v isKindOfClass:[UILabel class]] || [v isKindOfClass:[UIControl class]]) {
-            BOOL isPillBadge = (v.layer.cornerRadius >= 6.0 && v.bounds.size.height > 0.0 && v.bounds.size.height <= 46.0);
+            BOOL isPillBadge = (v.layer.cornerRadius >= 2.0 && v.bounds.size.height > 0.0 && v.bounds.size.height <= 46.0);
             if (!isPillBadge) {
                 DYYYClearFlatBackgroundIfNeeded(v);
             }
@@ -1032,8 +1162,8 @@ static BOOL DYYYClearFlatBackgroundIfNeeded(UIView *v) {
                                     (v.bounds.size.width >= 200.0 && v.bounds.size.height >= 36.0) ||
                                     [v isKindOfClass:[UIScrollView class]];
             if (bgAlpha > 0.01 && isLargeContainer) {
-                // 排除明显圆角胶囊输入框（高度 <= 46 且 cornerRadius >= 14）
-                BOOL isInputPill = (v.bounds.size.height <= 46.0 && v.layer.cornerRadius >= 14.0);
+                // 排除明显圆角胶囊输入框（高度 <= 52 且 cornerRadius >= 12）
+                BOOL isInputPill = (v.bounds.size.height <= 52.0 && v.layer.cornerRadius >= 12.0);
                 if (!isInputPill) {
                     v.backgroundColor = [UIColor clearColor];
                     v.layer.backgroundColor = [UIColor clearColor].CGColor;

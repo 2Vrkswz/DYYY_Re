@@ -72,8 +72,10 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)containsSubviewOfClass:(Class)targetClass inContainer:(id)container;
 
 + (void)applyBlurEffectToView:(UIView *)view transparency:(float)userTransparency blurViewTag:(NSInteger)tag;
++ (BOOL)isFlatCommentBackgroundColor:(UIColor *)color forView:(UIView *)view;
 + (void)clearCommentPanelBackgroundsInView:(UIView *)rootView blurViewTag:(NSInteger)tag;
 + (void)clearCommentCellLabelBackgroundsInView:(UIView *)cellView;
++ (void)styleCommentInputContainerForBlur:(UIView *)containerView;
 + (void)clearBackgroundRecursivelyInView:(UIView *)view;
 
 /**

@@ -113,6 +113,238 @@ static BOOL DYYYIsInDetailVideoPage(UIViewController *vc) {
     return NO;
 }
 
+static CGRect DYYYFindVisibleFastReplyRectInContainer(UIView *container) {
+    if (!container) {
+        return CGRectNull;
+    }
+    Class newFastCls = %c(AFDNewFastReplyView);
+    Class fastCls = %c(AFDFastReplyView);
+    Class emojiBarCls = %c(AWECommentInputFastEmojiBar);
+
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:container];
+    NSInteger visited = 0;
+    const NSInteger maxNodes = 320;
+    CGRect bestRect = CGRectNull;
+
+    while (queue.count > 0 && visited < maxNodes) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        visited++;
+        if (v.hidden || v.alpha <= 0.05) {
+            continue;
+        }
+        BOOL isFastReply = (newFastCls && [v isKindOfClass:newFastCls]) ||
+                           (fastCls && [v isKindOfClass:fastCls]) ||
+                           (emojiBarCls && [v isKindOfClass:emojiBarCls]);
+        if (isFastReply) {
+            CGRect r = [v convertRect:v.bounds toView:container];
+            if (r.size.width >= 100.0 && r.size.height >= 18.0 && CGRectGetMinY(r) > container.bounds.size.height * 0.4) {
+                bestRect = CGRectIsNull(bestRect) ? r : CGRectUnion(bestRect, r);
+            }
+            continue;
+        }
+        for (UIView *sub in v.subviews) {
+            [queue addObject:sub];
+        }
+    }
+    return bestRect;
+}
+
+static void DYYYTriggerLeftStackRelayoutForFastReply(UIView *fastReplyView) {
+    if (!fastReplyView || fastReplyView.hidden || fastReplyView.alpha <= 0.05) {
+        return;
+    }
+    UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:fastReplyView];
+    if (![vc isKindOfClass:%c(AWEPlayInteractionViewController)] || !vc.isViewLoaded) {
+        return;
+    }
+    NSArray<UIView *> *stacks = [DYYYUtils findAllSubviewsOfClass:%c(AWEElementStackView) inContainer:vc.view];
+    for (UIView *stack in stacks) {
+        if (!stack.hidden && stack.bounds.size.width > 80.0 && stack.bounds.size.width < vc.view.bounds.size.width * 0.85) {
+            [stack setNeedsLayout];
+        }
+    }
+}
+
+static __weak id gDYYYPausedCommentStateDelegate = nil;
+static __weak id gDYYYPausedPlayerObjForComment = nil;
+
+static BOOL DYYYPlayerObjectIsPlaying(id playerObj) {
+    if (!playerObj) {
+        return NO;
+    }
+    if ([playerObj respondsToSelector:@selector(isPlaying)]) {
+        if (((BOOL (*)(id, SEL))objc_msgSend)(playerObj, @selector(isPlaying))) {
+            return YES;
+        }
+    }
+    if ([playerObj respondsToSelector:@selector(feed_isPlaying)]) {
+        if (((BOOL (*)(id, SEL))objc_msgSend)(playerObj, @selector(feed_isPlaying))) {
+            return YES;
+        }
+    }
+    if ([playerObj respondsToSelector:@selector(playState)]) {
+        long long st = ((long long (*)(id, SEL))objc_msgSend)(playerObj, @selector(playState));
+        if (st == 1) {
+            return YES;
+        }
+    }
+    if ([playerObj respondsToSelector:@selector(playerController)]) {
+        id inner = [playerObj performSelector:@selector(playerController)];
+        if (inner && inner != playerObj && [inner respondsToSelector:@selector(isPlaying)]) {
+            if (((BOOL (*)(id, SEL))objc_msgSend)(inner, @selector(isPlaying))) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static void DYYYPauseVideoForCommentVC(UIViewController *commentVC) {
+    if (!commentVC || !DYYYGetBool(@"DYYYPauseVideoWhenCommentOpen")) {
+        return;
+    }
+    if (gDYYYPausedCommentStateDelegate || gDYYYPausedPlayerObjForComment) {
+        return;
+    }
+
+    // 1. 优先使用抖音 41.7.0 评论容器自带的 videoStateChangeDelegate (AWECommentControlVideoStateProtocol)
+    if ([commentVC respondsToSelector:@selector(videoStateChangeDelegate)]) {
+        id delegate = [commentVC performSelector:@selector(videoStateChangeDelegate)];
+        if (delegate && [delegate respondsToSelector:@selector(pauseVideoIfPlaying)]) {
+            BOOL paused = ((BOOL (*)(id, SEL))objc_msgSend)(delegate, @selector(pauseVideoIfPlaying));
+            if (paused) {
+                gDYYYPausedCommentStateDelegate = delegate;
+                return;
+            }
+        }
+    }
+
+    // 2. 其次使用 commentVC.videoPlayer
+    if ([commentVC respondsToSelector:@selector(videoPlayer)]) {
+        id player = [commentVC performSelector:@selector(videoPlayer)];
+        if (player && DYYYPlayerObjectIsPlaying(player)) {
+            if ([player respondsToSelector:@selector(pauseIfPlaying)]) {
+                ((void (*)(id, SEL))objc_msgSend)(player, @selector(pauseIfPlaying));
+                gDYYYPausedPlayerObjForComment = player;
+                return;
+            } else if ([player respondsToSelector:@selector(pause)]) {
+                ((void (*)(id, SEL))objc_msgSend)(player, @selector(pause));
+                gDYYYPausedPlayerObjForComment = player;
+                return;
+            }
+        }
+    }
+
+    // 3. 兜底扫描窗口内正在播放的视频控制器（评论区展开会压缩视频高度至顶部 ~25%，不做 40% 高度截断）
+    UIWindow *win = [DYYYUtils getActiveWindow];
+    if (!win || !win.rootViewController) {
+        return;
+    }
+    NSArray<UIViewController *> *allVCs = findViewControllersInHierarchy(win.rootViewController);
+    Class playCls1 = %c(AWEDPlayerFeedPlayerViewController);
+    Class playCls2 = %c(AWEAwemePlayVideoViewController);
+    Class playCls3 = objc_getClass("AWEDPlayerViewController_Merge");
+
+    for (UIViewController *vc in allVCs) {
+        BOOL isPlayer = (playCls1 && [vc isKindOfClass:playCls1]) ||
+                        (playCls2 && [vc isKindOfClass:playCls2]) ||
+                        (playCls3 && [vc isKindOfClass:playCls3]);
+        if (!isPlayer || !vc.isViewLoaded || !vc.view.window || vc.view.hidden || vc.view.alpha <= 0.05) {
+            continue;
+        }
+        CGRect rect = [vc.view convertRect:vc.view.bounds toView:win];
+        if (!CGRectIntersectsRect(rect, win.bounds)) {
+            continue;
+        }
+        if (DYYYPlayerObjectIsPlaying(vc)) {
+            if ([vc respondsToSelector:@selector(pauseIfPlaying)]) {
+                ((void (*)(id, SEL))objc_msgSend)(vc, @selector(pauseIfPlaying));
+            } else if ([vc respondsToSelector:@selector(pause)]) {
+                ((void (*)(id, SEL))objc_msgSend)(vc, @selector(pause));
+            }
+            gDYYYPausedPlayerObjForComment = vc;
+            return;
+        }
+    }
+}
+
+static void DYYYResumeVideoAfterCommentClosed(void) {
+    id delegate = gDYYYPausedCommentStateDelegate;
+    id player = gDYYYPausedPlayerObjForComment;
+    gDYYYPausedCommentStateDelegate = nil;
+    gDYYYPausedPlayerObjForComment = nil;
+
+    if (!DYYYGetBool(@"DYYYPauseVideoWhenCommentOpen")) {
+        return;
+    }
+    if (delegate && [delegate respondsToSelector:@selector(recoverPlayIfPauseByComment)]) {
+        ((void (*)(id, SEL))objc_msgSend)(delegate, @selector(recoverPlayIfPauseByComment));
+        return;
+    }
+    if (player) {
+        if ([player respondsToSelector:@selector(play)]) {
+            ((void (*)(id, SEL))objc_msgSend)(player, @selector(play));
+        } else if ([player respondsToSelector:@selector(feed_play)]) {
+            ((void (*)(id, SEL))objc_msgSend)(player, @selector(feed_play));
+        }
+    }
+}
+
+static BOOL DYYYIsVisitorRecordURLString(NSString *urlString) {
+    if (![urlString isKindOfClass:[NSString class]] || urlString.length == 0) {
+        return NO;
+    }
+    return ([urlString containsString:@"/aweme/v1/profile/record"] ||
+            [urlString containsString:@"/profile/record/"] ||
+            [urlString containsString:@"/familiar/video/visitor/report"] ||
+            [urlString containsString:@"/aweme/v1/view/history/record"] ||
+            [urlString containsString:@"/view_history/report"] ||
+            [urlString containsString:@"/browse_record/upload"] ||
+            [urlString containsString:@"/visit/record"]);
+}
+
+static void DYYYHidePublishWorkGuideInView(UIView *rootView) {
+    if (!rootView) {
+        return;
+    }
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:rootView];
+    NSInteger visited = 0;
+    const NSInteger maxNodes = 260;
+
+    while (queue.count > 0 && visited < maxNodes) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        visited++;
+
+        NSString *text = nil;
+        if ([v isKindOfClass:[UILabel class]]) {
+            text = ((UILabel *)v).text;
+        } else if ([v isKindOfClass:[UIButton class]]) {
+            text = [(UIButton *)v currentTitle];
+        }
+        if (text.length == 0) {
+            text = v.accessibilityLabel;
+        }
+        if (text.length > 0 && [text containsString:@"去发布作品"]) {
+            v.hidden = YES;
+            v.alpha = 0.0;
+            // 若外层是一个小的「图标 + 去发布作品」胶囊容器（宽 < 150、高 <= 38），一并隐藏左侧小箭头图标
+            UIView *parent = v.superview;
+            if (parent && parent != rootView &&
+                parent.bounds.size.width > 0 && parent.bounds.size.width < 150.0 &&
+                parent.bounds.size.height > 0 && parent.bounds.size.height <= 38.0) {
+                parent.hidden = YES;
+                parent.alpha = 0.0;
+            }
+            continue;
+        }
+        for (UIView *sub in v.subviews) {
+            [queue addObject:sub];
+        }
+    }
+}
+
 static BOOL DYYYViewContainsLiveRecommendText(UIView *view, NSInteger *visited) {
     if (!view || !visited || *visited >= 80) {
         return NO;
@@ -723,7 +955,58 @@ static BOOL DYYYShouldHandleSpeedFeatures(void) {
 
 %end
 
+static BOOL DYYYIsViewInsideCommentPanel(UIView *view) {
+    UIView *cur = view;
+    for (int depth = 0; cur && depth < 12; depth++) {
+        const char *name = class_getName([cur class]);
+        if (name && (strstr(name, "Comment") != NULL || strstr(name, "comment") != NULL)) {
+            return YES;
+        }
+        cur = cur.superview;
+    }
+    return NO;
+}
+
+static void DYYYClearCommentVirtualRenderedViewIfNeeded(id virtualSelf, id renderedView) {
+    if (!DYYYGetBool(@"DYYYEnableCommentBlur") || ![renderedView isKindOfClass:[UIView class]]) {
+        return;
+    }
+    const char *clsName = class_getName([virtualSelf class]);
+    if (!clsName || strstr(clsName, "Comment") == NULL) {
+        return;
+    }
+    UIView *v = (UIView *)renderedView;
+    if (v.layer.cornerRadius >= 2.0) {
+        return;
+    }
+    BOOL isFlat = [DYYYUtils isFlatCommentBackgroundColor:v.backgroundColor forView:v];
+    if (!isFlat && v.layer.backgroundColor) {
+        UIColor *lc = [UIColor colorWithCGColor:v.layer.backgroundColor];
+        isFlat = [DYYYUtils isFlatCommentBackgroundColor:lc forView:v];
+    }
+    if (isFlat) {
+        v.backgroundColor = [UIColor clearColor];
+        v.layer.backgroundColor = [UIColor clearColor].CGColor;
+        v.opaque = NO;
+        v.layer.opaque = NO;
+    }
+}
+
+%hook AWERLVirtualView
+
+- (void)__updateMountedView:(id)view context:(id)context {
+    %orig(view, context);
+    DYYYClearCommentVirtualRenderedViewIfNeeded(self, view);
+}
+
+%end
+
 %hook AWERLVirtualLabel
+
+- (void)updateAttributesForRenderedView:(id)view {
+    %orig(view);
+    DYYYClearCommentVirtualRenderedViewIfNeeded(self, view);
+}
 
 - (void)setText:(NSString *)text {
     if (!DYYYGetBool(@"DYYYCommentExactTime") || !text || text.length == 0) {
@@ -839,6 +1122,22 @@ static BOOL DYYYShouldHandleSpeedFeatures(void) {
 
 // 前面的AWEDateTimeFormatter会导致图文视频展开时间文本变成时间戳，这里处理下
 %hook YYLabel
+
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    UIView *selfView = (UIView *)self;
+    if (DYYYGetBool(@"DYYYEnableCommentBlur") &&
+        backgroundColor &&
+        backgroundColor != [UIColor clearColor] &&
+        selfView.layer.cornerRadius < 2.0 &&
+        DYYYIsViewInsideCommentPanel(selfView) &&
+        [DYYYUtils isFlatCommentBackgroundColor:backgroundColor forView:selfView]) {
+        %orig([UIColor clearColor]);
+        selfView.opaque = NO;
+        selfView.layer.opaque = NO;
+        return;
+    }
+    %orig(backgroundColor);
+}
 
 // 1. Hook 富文本赋值方法 (核心)
 - (void)setAttributedText:(NSAttributedString *)attributedText {
@@ -2058,7 +2357,70 @@ static BOOL DYYYIsUserUnfollowed(AWEUserModel *user) {
 }
 %end
 
+static void DYYYRefreshAllFloatingButtonsVisibility(void);
+static void DYYYScheduleFloatingButtonsVisibilityRefresh(void);
+
+static BOOL DYYYIsDarkOpaqueColor(UIColor *color) {
+    if (!color) {
+        return NO;
+    }
+    CGFloat h = 0, s = 0, v = 0, a = 0;
+    if ([color getHue:&h saturation:&s brightness:&v alpha:&a]) {
+        return (a > 0.05 && v < 0.25);
+    }
+    CGFloat w = 0;
+    if ([color getWhite:&w alpha:&a]) {
+        return (a > 0.05 && w < 0.25);
+    }
+    return NO;
+}
+
+static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
+    if (!container || !DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return;
+    }
+    if (DYYYIsDarkOpaqueColor(container.backgroundColor)) {
+        container.backgroundColor = [UIColor clearColor];
+    }
+    Class gradientCls = NSClassFromString(@"AWEGradientView");
+    for (UIView *subview in container.subviews) {
+        if (gradientCls && [subview isKindOfClass:gradientCls]) {
+            subview.hidden = YES;
+            subview.alpha = 0.0;
+            continue;
+        }
+        if ([subview isMemberOfClass:[UIView class]]) {
+            if (!subview.backgroundColor || DYYYIsDarkOpaqueColor(subview.backgroundColor)) {
+                subview.backgroundColor = [UIColor clearColor];
+            }
+            if (subview.layer.backgroundColor) {
+                UIColor *layerColor = [UIColor colorWithCGColor:subview.layer.backgroundColor];
+                if (DYYYIsDarkOpaqueColor(layerColor)) {
+                    subview.layer.backgroundColor = [UIColor clearColor].CGColor;
+                }
+            }
+        }
+    }
+}
+
 %hook AWEPlayInteractionProgressContainerView
+
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && DYYYIsDarkOpaqueColor(backgroundColor)) {
+        %orig([UIColor clearColor]);
+        return;
+    }
+    %orig;
+}
+
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && [subview isMemberOfClass:[UIView class]]) {
+        if (DYYYIsDarkOpaqueColor(subview.backgroundColor)) {
+            subview.backgroundColor = [UIColor clearColor];
+        }
+    }
+}
 
 - (void)setAlpha:(CGFloat)alpha {
     BOOL isApplyingGlobal = (dyyyGlobalTransparencyMutationDepth > 0);
@@ -2081,6 +2443,7 @@ static BOOL DYYYIsUserUnfollowed(AWEUserModel *user) {
 - (void)didMoveToWindow {
     %orig;
     objc_setAssociatedObject(self, &kDYYYGlobalTransparencyContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DYYYClearProgressContainerDarkBackgrounds(self);
     if (self.window) {
         [self dyyy_applyGlobalTransparency];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(dyyy_applyGlobalTransparency) name:kDYYYGlobalTransparencyDidChangeNotification object:nil];
@@ -2096,27 +2459,7 @@ static BOOL DYYYIsUserUnfollowed(AWEUserModel *user) {
 
 - (void)layoutSubviews {
     %orig;
-
-    if (![[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYEnableFullScreen"]) {
-        return;
-    }
-
-    static char kDYProgressBgKey;
-    NSArray *bgViews = objc_getAssociatedObject(self, &kDYProgressBgKey);
-    if (!bgViews) {
-        NSMutableArray *tmp = [NSMutableArray array];
-        for (UIView *subview in self.subviews) {
-            if ([subview class] == [UIView class]) {
-                [tmp addObject:subview];
-            }
-        }
-        bgViews = [tmp copy];
-        objc_setAssociatedObject(self, &kDYProgressBgKey, bgViews, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    for (UIView *v in bgViews) {
-        v.backgroundColor = [UIColor clearColor];
-    }
+    DYYYClearProgressContainerDarkBackgrounds(self);
 }
 
 %end
@@ -2602,9 +2945,195 @@ static BOOL DYYYIsUserUnfollowed(AWEUserModel *user) {
     [self dyyy_syncScheduleLabelsWithCurrentTime:arg1 totalDuration:arg2];
 }
 
+// 41.7.0 适配：开启首页全屏时彻底禁用进度条下方黑色托底视图（progressSliderUnderView）与底部渐变遮罩
+static void DYYYHideProgressUnderViewIfNeeded(id owner) {
+    if (!owner || !DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return;
+    }
+    if ([owner respondsToSelector:@selector(progressSliderUnderView)]) {
+        id uv = [owner performSelector:@selector(progressSliderUnderView)];
+        if ([uv isKindOfClass:[UIView class]]) {
+            UIView *underView = (UIView *)uv;
+            underView.hidden = YES;
+            underView.alpha = 0.0;
+            underView.backgroundColor = [UIColor clearColor];
+        }
+    }
+}
+
+- (BOOL)progressV4NeedUnderViewBackgroundColorBlack {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldUseTransparentProgressSliderUnderView {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldRemoveProgressSliderUnderView {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldHideProgressSliderUnderViewByAdapter {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (BOOL)isNeedHiddenProgressSliderUnderView {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (void)setProgressUnderViewColor {
+    %orig;
+    DYYYHideProgressUnderViewIfNeeded(self);
+}
+
+- (void)updateProgressSliderUnderView {
+    %orig;
+    DYYYHideProgressUnderViewIfNeeded(self);
+}
+
+- (double)transparentBottomBarOverlayHeight {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return 0.0;
+    }
+    return %orig;
+}
+
+- (void)showGradientBackgroundView {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        if ([self respondsToSelector:@selector(gradientBackgroundView)]) {
+            UIView *gv = [self performSelector:@selector(gradientBackgroundView)];
+            if ([gv isKindOfClass:[UIView class]]) {
+                gv.hidden = YES;
+                gv.alpha = 0.0;
+            }
+        }
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook AWEDProgressFeedContainer
+
+- (BOOL)progressV4NeedUnderViewBackgroundColorBlack {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldUseTransparentProgressSliderUnderView {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldRemoveProgressSliderUnderView {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldHideProgressSliderUnderViewByAdapter {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (BOOL)isNeedHiddenProgressSliderUnderView {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (void)setProgressUnderViewColor {
+    %orig;
+    DYYYHideProgressUnderViewIfNeeded(self);
+}
+
+- (void)refreshProgressUnderViewColorIfNeeded {
+    %orig;
+    DYYYHideProgressUnderViewIfNeeded(self);
+}
+
+- (void)viewDidAppear {
+    %orig;
+    DYYYHideProgressUnderViewIfNeeded(self);
+}
+
+- (void)setupProgressContainer {
+    %orig;
+    DYYYHideProgressUnderViewIfNeeded(self);
+}
+
+%end
+
+%hook AWEDProgressStateChangeContainer
+
+- (BOOL)isNeedHiddenProgressSliderUnderView {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (void)updateProgressSliderUnderView {
+    %orig;
+    DYYYHideProgressUnderViewIfNeeded(self);
+}
+
+%end
+
+%hook AWEDProgressUIContainer
+
+- (double)transparentBottomBarOverlayHeight {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return 0.0;
+    }
+    return %orig;
+}
+
+- (void)showGradientBackgroundView {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        if ([self respondsToSelector:@selector(gradientBackgroundView)] && self.gradientBackgroundView) {
+            self.gradientBackgroundView.hidden = YES;
+            self.gradientBackgroundView.alpha = 0.0;
+        }
+        return;
+    }
+    %orig;
+}
+
 %end
 
 %hook AWEDProgressCoreContainer
+
+- (BOOL)isNeedHiddenProgressSliderUnderView {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return YES;
+    }
+    return %orig;
+}
 
 %new
 - (void)dyyy_syncScheduleLabelsWithCurrentTime:(CGFloat)currentTime totalDuration:(CGFloat)totalDuration {
@@ -3120,21 +3649,58 @@ static UIImage *DYYYCustomPlusIconForTargetSize(CGSize targetSize) {
 
 %end
 
-%hook _TtC33AWECommentLongPressPanelSwiftImpl32CommentLongPressPanelCopyElement
+%group DYYYCommentCopyElementGroup
+%hook AWECommentLongPressPanelSwiftImpl_CommentLongPressPanelCopyElement
+
+- (BOOL)elementShouldShow {
+    if (DYYYGetBool(@"DYYYCommentCopyText")) {
+        return YES;
+    }
+    return %orig;
+}
 
 - (void)elementTapped {
-    if (DYYYGetBool(@"DYYYCommentCopyText")) {
-        AWECommentLongPressPanelContext *commentPageContext = [self commentPageContext];
-        AWECommentModel *selectdComment = [commentPageContext selectdComment];
-        if (!selectdComment) {
-            AWECommentLongPressPanelParam *params = [commentPageContext params];
-            selectdComment = [params selectdComment];
+    if (!DYYYGetBool(@"DYYYCommentCopyText")) {
+        %orig;
+        return;
+    }
+
+    NSString *descText = nil;
+    @try {
+        id commentPageContext = [self respondsToSelector:@selector(commentPageContext)] ? [self performSelector:@selector(commentPageContext)] : nil;
+        id selectdComment = nil;
+        if (commentPageContext) {
+            if ([commentPageContext respondsToSelector:@selector(selectdComment)]) {
+                selectdComment = [commentPageContext performSelector:@selector(selectdComment)];
+            }
+            if (!selectdComment && [commentPageContext respondsToSelector:@selector(params)]) {
+                id params = [commentPageContext performSelector:@selector(params)];
+                if (params && [params respondsToSelector:@selector(selectdComment)]) {
+                    selectdComment = [params performSelector:@selector(selectdComment)];
+                }
+                if (!selectdComment && params && [params respondsToSelector:@selector(mainComment)]) {
+                    selectdComment = [params performSelector:@selector(mainComment)];
+                }
+            }
         }
-        NSString *descText = [selectdComment content];
+        if (selectdComment && [selectdComment respondsToSelector:@selector(content)]) {
+            id raw = [selectdComment performSelector:@selector(content)];
+            if ([raw isKindOfClass:[NSString class]]) {
+                descText = (NSString *)raw;
+            }
+        }
+    } @catch (__unused NSException *exception) {
+    }
+
+    %orig;
+
+    if (descText.length > 0) {
         [[UIPasteboard generalPasteboard] setString:descText];
         [DYYYToast showSuccessToastWithMessage:@"评论已复制"];
     }
 }
+
+%end
 %end
 
 // 启用自动勾选原图
@@ -3688,6 +4254,21 @@ static BOOL isGestureActive = NO;
 %end
 
 %hook UILabel
+
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if (DYYYGetBool(@"DYYYEnableCommentBlur") &&
+        backgroundColor &&
+        backgroundColor != [UIColor clearColor] &&
+        self.layer.cornerRadius < 2.0 &&
+        DYYYIsViewInsideCommentPanel(self) &&
+        [DYYYUtils isFlatCommentBackgroundColor:backgroundColor forView:self]) {
+        %orig([UIColor clearColor]);
+        self.opaque = NO;
+        self.layer.opaque = NO;
+        return;
+    }
+    %orig(backgroundColor);
+}
 
 - (void)setText:(NSString *)text {
     BOOL inFastSpeedView = NO;
@@ -4952,19 +5533,6 @@ static void DYYYApplyLeftSideBarVisualMask(UIView *view, BOOL hideVisual) {
 
 %end
 
-%hook AWEIMFeedVideoQuickReplayInputViewController
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-
-    if (DYYYGetBool(@"DYYYHideReply")) {
-        [self.view removeFromSuperview];
-        return;
-    }
-}
-
-%end
-
 %hook AWEHPSearchBubbleEntranceView
 - (void)layoutSubviews {
     %orig;
@@ -5356,7 +5924,7 @@ static void DYYYApplyLeftSideBarVisualMask(UIView *view, BOOL hideVisual) {
 
 %end
 
-// 隐藏好友分享私信
+// 隐藏好友分享私信 + 修复日常快捷回复与文案重叠
 %hook AFDNewFastReplyView
 
 - (void)layoutSubviews {
@@ -5369,7 +5937,28 @@ static void DYYYApplyLeftSideBarVisualMask(UIView *view, BOOL hideVisual) {
         } else {
             self.hidden = YES;
         }
+        return;
     }
+
+    DYYYTriggerLeftStackRelayoutForFastReply((UIView *)self);
+}
+
+%end
+
+%hook AFDFastReplyView
+
+- (void)layoutSubviews {
+    %orig;
+    DYYYTriggerLeftStackRelayoutForFastReply((UIView *)self);
+}
+
+%end
+
+%hook AWECommentInputFastEmojiBar
+
+- (void)layoutSubviews {
+    %orig;
+    DYYYTriggerLeftStackRelayoutForFastReply((UIView *)self);
 }
 
 %end
@@ -7908,6 +8497,155 @@ static NSHashTable *processedParentViews = nil;
 
 %end
 
+static BOOL gDYYYTabBarTargetIsVideoTab = YES;
+static BOOL sInDYYYHideTabBarBg = NO;
+
+static void DYYYForceHideAllTabBarBackgrounds(AWENormalModeTabBar *tabBar, BOOL shouldHide) {
+    if (!tabBar || sInDYYYHideTabBarBg) {
+        return;
+    }
+    sInDYYYHideTabBarBg = YES;
+    BOOL enableFullScreen = DYYYGetBool(@"DYYYEnableFullScreen");
+    BOOL hideBottomBg = DYYYGetBool(@"DYYYHideBottomBg");
+    if (shouldHide && tabBar.backgroundColor && ![tabBar.backgroundColor isEqual:[UIColor clearColor]]) {
+        tabBar.backgroundColor = [UIColor clearColor];
+    }
+    if (tabBar.skinContainerView) {
+        tabBar.skinContainerView.hidden = (hideBottomBg || enableFullScreen) ? YES : NO;
+    }
+    if ([tabBar respondsToSelector:@selector(backgroundView)] && tabBar.backgroundView) {
+        tabBar.backgroundView.hidden = shouldHide;
+        if (shouldHide && tabBar.backgroundView.backgroundColor && ![tabBar.backgroundView.backgroundColor isEqual:[UIColor clearColor]]) {
+            tabBar.backgroundView.backgroundColor = [UIColor clearColor];
+        }
+    }
+    if ([tabBar respondsToSelector:@selector(awe_blurView)] && tabBar.awe_blurView) {
+        tabBar.awe_blurView.hidden = shouldHide;
+    }
+    if ([tabBar respondsToSelector:@selector(darkBackgroundImageView)] && tabBar.darkBackgroundImageView) {
+        tabBar.darkBackgroundImageView.hidden = shouldHide;
+    }
+    if ([tabBar respondsToSelector:@selector(lightBackgroundImageView)] && tabBar.lightBackgroundImageView) {
+        tabBar.lightBackgroundImageView.hidden = shouldHide;
+    }
+    if ([tabBar respondsToSelector:@selector(compactModeBackgroundView)] && tabBar.compactModeBackgroundView) {
+        tabBar.compactModeBackgroundView.hidden = shouldHide;
+        if (shouldHide && tabBar.compactModeBackgroundView.backgroundColor && ![tabBar.compactModeBackgroundView.backgroundColor isEqual:[UIColor clearColor]]) {
+            tabBar.compactModeBackgroundView.backgroundColor = [UIColor clearColor];
+        }
+    }
+    if ([tabBar respondsToSelector:@selector(customCoverView)] && tabBar.customCoverView && shouldHide) {
+        tabBar.customCoverView.hidden = YES;
+    }
+    if ([tabBar respondsToSelector:@selector(separatorLine)] && tabBar.separatorLine) {
+        tabBar.separatorLine.hidden = enableFullScreen || hideBottomBg || shouldHide;
+    }
+
+    Class generalBtnCls = %c(AWENormalModeTabBarGeneralButton);
+    Class plusBtnCls = %c(AWENormalModeTabBarGeneralPlusButton);
+    Class blurViewCls = %c(AWENormalModeTabBarBlurView);
+    Class gradientViewCls = %c(AWENormalModeTabBarGradientView);
+    Class barBgCls = NSClassFromString(@"AWENormalModeTabBarBackgroundView");
+
+    for (UIView *subview in tabBar.subviews) {
+        if ((generalBtnCls && [subview isKindOfClass:generalBtnCls]) ||
+            (plusBtnCls && [subview isKindOfClass:plusBtnCls])) {
+            continue;
+        }
+        NSString *clsName = NSStringFromClass([subview class]);
+        BOOL isBlurView = (blurViewCls && [subview isKindOfClass:blurViewCls]);
+        BOOL isBgView = isBlurView ||
+                        (barBgCls && [subview isKindOfClass:barBgCls]) ||
+                        (gradientViewCls && [subview isKindOfClass:gradientViewCls]) ||
+                        [clsName containsString:@"BarBackground"] ||
+                        [clsName containsString:@"BackgroundView"] ||
+                        [clsName containsString:@"TabBarBlurView"] ||
+                        [clsName containsString:@"TabBarGradientView"] ||
+                        ([subview isMemberOfClass:[UIView class]] && originalTabBarHeight > 0 && fabs(subview.frame.size.height - gCurrentTabBarHeight) < 4.0);
+        if (isBgView) {
+            subview.hidden = shouldHide;
+            if (shouldHide && !isBlurView && subview.backgroundColor && ![subview.backgroundColor isEqual:[UIColor clearColor]]) {
+                subview.backgroundColor = [UIColor clearColor];
+            }
+        }
+        if (subview.frame.size.height > 0 && subview.frame.size.height < 1.5 && subview.frame.size.width > 300) {
+            subview.hidden = enableFullScreen || hideBottomBg || shouldHide;
+        }
+    }
+    sInDYYYHideTabBarBg = NO;
+}
+
+%hook AWENormalModeTabBarController
+
+- (void)updateTabBarButtonStatusesWithSelectedButton:(id)button {
+    if ([button isKindOfClass:[UIView class]]) {
+        NSString *label = ((UIView *)button).accessibilityLabel ?: @"";
+        BOOL hideFriends = DYYYGetBool(@"DYYYHideFriendsButton");
+        gDYYYTabBarTargetIsVideoTab = ([label isEqualToString:@"首页"] || ([label containsString:@"朋友"] && !hideFriends));
+        if (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && gDYYYTabBarTargetIsVideoTab)) {
+            if ([self respondsToSelector:@selector(awe_tabBar)]) {
+                AWENormalModeTabBar *tb = [self performSelector:@selector(awe_tabBar)];
+                if ([tb isKindOfClass:%c(AWENormalModeTabBar)]) {
+                    DYYYForceHideAllTabBarBackgrounds(tb, YES);
+                }
+            }
+        }
+    }
+    %orig;
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
+}
+
+- (BOOL)selectedItemTypeShouldShouldTabBarBackgroundColorFill {
+    if (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && gDYYYTabBarTargetIsVideoTab)) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)setTabBarBackgroundColorFill:(BOOL)fill animated:(BOOL)animated {
+    if (fill && (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && gDYYYTabBarTargetIsVideoTab))) {
+        %orig(NO, NO);
+        return;
+    }
+    %orig;
+}
+
+- (void)setTabBarBackgroundColorFill:(BOOL)fill animated:(BOOL)animated fromStack:(BOOL)stack {
+    if (fill && (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && gDYYYTabBarTargetIsVideoTab))) {
+        %orig(NO, NO, stack);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook AWETabBarSkinContainerView
+
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && (DYYYGetBool(@"DYYYHideBottomBg") || DYYYGetBool(@"DYYYEnableFullScreen"))) {
+        %orig(YES);
+        return;
+    }
+    %orig;
+}
+
+- (void)p_updateSkinHiddenState {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideBottomBg") || DYYYGetBool(@"DYYYEnableFullScreen")) {
+        self.hidden = YES;
+    }
+}
+
+- (void)updateWithLightProgress:(double)progress {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideBottomBg") || DYYYGetBool(@"DYYYEnableFullScreen")) {
+        self.hidden = YES;
+    }
+}
+
+%end
+
 // 底栏高度
 %hook AWENormalModeTabBar
 
@@ -8043,7 +8781,7 @@ static Class tabBarButtonClass = nil;
         }
     }
 
-    // 背景和分隔线处理
+    // 背景和分隔线处理（41.7.0 适配：完整覆盖 BlurView / GradientView / 背景图，防止切回首页瞬间闪黑条）
     BOOL hideBottomBg = DYYYGetBool(@"DYYYHideBottomBg");
     BOOL enableFullScreen = DYYYGetBool(@"DYYYEnableFullScreen");
 
@@ -8071,33 +8809,133 @@ static Class tabBarButtonClass = nil;
 
         BOOL hideFriendsButton = DYYYGetBool(@"DYYYHideFriendsButton");
         BOOL shouldHideBackgrounds = hideBottomBg || (enableFullScreen && (isHomeSelected || (isFriendsSelected && !hideFriendsButton)));
-
-        // 单次遍历处理所有背景和分割线
-        for (UIView *subview in self.subviews) {
-            // 跳过底栏按钮
-            if ([subview isKindOfClass:generalButtonClass] || [subview isKindOfClass:plusButtonClass]) {
-                continue;
-            }
-            // 隐藏底栏背景
-            if ([subview isKindOfClass:barBackgroundClass] || ([subview isMemberOfClass:[UIView class]] && originalTabBarHeight > 0 && fabs(subview.frame.size.height - gCurrentTabBarHeight) < 0.1)) {
-                subview.hidden = shouldHideBackgrounds;
-            }
-            // 隐藏细分割线
-            if (subview.frame.size.height > 0 && subview.frame.size.height < 1 && subview.frame.size.width > 300) {
-                subview.hidden = enableFullScreen;
-            }
-        }
+        gDYYYTabBarTargetIsVideoTab = isHomeSelected || (isFriendsSelected && !hideFriendsButton);
+        DYYYForceHideAllTabBarBackgrounds(self, shouldHideBackgrounds);
     } else {
         if (self.skinContainerView) {
             self.skinContainerView.hidden = NO;
         }
 
         for (UIView *subview in self.subviews) {
-            if ([subview isKindOfClass:barBackgroundClass] || [subview isMemberOfClass:[UIView class]]) {
+            if ((barBackgroundClass && [subview isKindOfClass:barBackgroundClass]) || [subview isMemberOfClass:[UIView class]]) {
                 subview.hidden = NO;
             }
         }
     }
+
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
+}
+
+- (void)setupWithLightMode:(BOOL)lightMode businessID:(id)businessID {
+    if (!lightMode) {
+        gDYYYTabBarTargetIsVideoTab = YES;
+    }
+    %orig;
+    BOOL hideBottomBg = DYYYGetBool(@"DYYYHideBottomBg");
+    BOOL enableFullScreen = DYYYGetBool(@"DYYYEnableFullScreen");
+    if (hideBottomBg || (enableFullScreen && !lightMode)) {
+        DYYYForceHideAllTabBarBackgrounds(self, YES);
+    }
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
+}
+
+- (void)switchToLightModeWithProgress:(double)progress businessID:(id)businessID {
+    if (progress < 0.99) {
+        gDYYYTabBarTargetIsVideoTab = YES;
+    }
+    %orig;
+    BOOL hideBottomBg = DYYYGetBool(@"DYYYHideBottomBg");
+    BOOL enableFullScreen = DYYYGetBool(@"DYYYEnableFullScreen");
+    if (hideBottomBg || (enableFullScreen && progress < 0.99)) {
+        DYYYForceHideAllTabBarBackgrounds(self, YES);
+    }
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
+}
+
+- (void)setCompactBGColorFill:(BOOL)fill {
+    if (fill && (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && gDYYYTabBarTargetIsVideoTab))) {
+        %orig(NO);
+        DYYYForceHideAllTabBarBackgrounds(self, YES);
+        return;
+    }
+    %orig;
+}
+
+- (void)updateView:(id)view fromColor:(id)fromColor toColor:(id)toColor progress:(double)progress {
+    if (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && gDYYYTabBarTargetIsVideoTab)) {
+        if ([view isKindOfClass:[UIView class]]) {
+            ((UIView *)view).backgroundColor = [UIColor clearColor];
+            ((UIView *)view).hidden = YES;
+        }
+        return;
+    }
+    %orig;
+}
+
+- (void)showBackgroundImagesByHambWithProgress:(double)progress needReloadRenderer:(BOOL)renderer {
+    if (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && gDYYYTabBarTargetIsVideoTab)) {
+        DYYYForceHideAllTabBarBackgrounds(self, YES);
+        return;
+    }
+    %orig;
+}
+
+- (void)updateBackgroundImagesByHambLightModeWithProgress:(double)progress {
+    if (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && gDYYYTabBarTargetIsVideoTab)) {
+        DYYYForceHideAllTabBarBackgrounds(self, YES);
+        return;
+    }
+    %orig;
+}
+
+- (void)tabBarBlurView:(id)view didSetBackgroundColor:(id)color {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && gDYYYTabBarTargetIsVideoTab)) {
+        if ([view isKindOfClass:[UIView class]]) {
+            ((UIView *)view).hidden = YES;
+        }
+    }
+}
+
+- (void)setBackgroundImagesHidden:(BOOL)hidden {
+    if (!hidden && (DYYYGetBool(@"DYYYHideBottomBg") || DYYYGetBool(@"DYYYEnableFullScreen"))) {
+        BOOL shouldHide = DYYYGetBool(@"DYYYHideBottomBg");
+        if (!shouldHide) {
+            BOOL hideFriendsButton = DYYYGetBool(@"DYYYHideFriendsButton");
+            for (UIView *subview in self.subviews) {
+                if ([subview isKindOfClass:generalButtonClass]) {
+                    AWENormalModeTabBarGeneralButton *button = (AWENormalModeTabBarGeneralButton *)subview;
+                    if (button.status == 2 &&
+                        ([button.accessibilityLabel isEqualToString:@"首页"] ||
+                         ([button.accessibilityLabel containsString:@"朋友"] && !hideFriendsButton))) {
+                        shouldHide = YES;
+                        break;
+                    }
+                }
+            }
+        }
+        if (shouldHide) {
+            %orig(YES);
+            return;
+        }
+    }
+    %orig;
+}
+
+- (void)updateBottomTabSeparatorLineHidden:(BOOL)hidden {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") || DYYYGetBool(@"DYYYHideBottomBg")) {
+        %orig(YES);
+        return;
+    }
+    %orig;
+}
+
+- (void)updateBottomTabSeparatorLineAlpha:(double)alpha {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") || DYYYGetBool(@"DYYYHideBottomBg")) {
+        %orig(0.0);
+        return;
+    }
+    %orig;
 }
 
 - (void)setHidden:(BOOL)hidden {
@@ -8143,6 +8981,31 @@ static Class tabBarButtonClass = nil;
             shouldHideBackgrounds = isHomeSelected || (isFriendsSelected && !hideFriendsButton);
         }
 
+        if ([self respondsToSelector:@selector(backgroundView)] && self.backgroundView) {
+            self.backgroundView.hidden = shouldHideBackgrounds;
+        }
+        if ([self respondsToSelector:@selector(awe_blurView)] && self.awe_blurView) {
+            self.awe_blurView.hidden = shouldHideBackgrounds;
+            if (shouldHideBackgrounds) {
+                self.awe_blurView.backgroundColor = [UIColor clearColor];
+            }
+        }
+        if ([self respondsToSelector:@selector(darkBackgroundImageView)] && self.darkBackgroundImageView) {
+            self.darkBackgroundImageView.hidden = shouldHideBackgrounds;
+        }
+        if ([self respondsToSelector:@selector(lightBackgroundImageView)] && self.lightBackgroundImageView) {
+            self.lightBackgroundImageView.hidden = shouldHideBackgrounds;
+        }
+        if ([self respondsToSelector:@selector(compactModeBackgroundView)] && self.compactModeBackgroundView) {
+            self.compactModeBackgroundView.hidden = shouldHideBackgrounds;
+        }
+        if ([self respondsToSelector:@selector(separatorLine)] && self.separatorLine) {
+            self.separatorLine.hidden = enableFullScreen || shouldHideBackgrounds;
+        }
+
+        Class blurViewClass = %c(AWENormalModeTabBarBlurView);
+        Class gradientViewClass = %c(AWENormalModeTabBarGradientView);
+
         // 处理所有背景和分割线
         for (UIView *subview in self.subviews) {
             CGFloat subviewHeight = subview.frame.size.height;
@@ -8151,7 +9014,10 @@ static Class tabBarButtonClass = nil;
                 continue;
             }
             // 隐藏底栏背景
-            if ([subview isKindOfClass:barBackgroundClass] || ([subview isMemberOfClass:[UIView class]] && originalTabBarHeight > 0 && fabs(subviewHeight - gCurrentTabBarHeight) < 0.1)) {
+            if ((barBackgroundClass && [subview isKindOfClass:barBackgroundClass]) ||
+                (blurViewClass && [subview isKindOfClass:blurViewClass]) ||
+                (gradientViewClass && [subview isKindOfClass:gradientViewClass]) ||
+                ([subview isMemberOfClass:[UIView class]] && originalTabBarHeight > 0 && fabs(subviewHeight - gCurrentTabBarHeight) < 2.0)) {
                 subview.hidden = shouldHideBackgrounds;
             }
             // 隐藏细分割线
@@ -8164,11 +9030,74 @@ static Class tabBarButtonClass = nil;
             self.skinContainerView.hidden = NO;
         }
         for (UIView *subview in self.subviews) {
-            if ([subview isKindOfClass:barBackgroundClass] || [subview isMemberOfClass:[UIView class]]) {
+            if ((barBackgroundClass && [subview isKindOfClass:barBackgroundClass]) || [subview isMemberOfClass:[UIView class]]) {
                 subview.hidden = NO;
             }
         }
     }
+
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
+}
+
+%end
+
+// 41.7.0 修复：防止切回首页瞬间 TabBar 模糊/渐变背景闪现黑条
+static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
+    if (gDYYYTabBarTargetIsVideoTab) {
+        return YES;
+    }
+    UIView *cur = view.superview;
+    Class tabBarCls = %c(AWENormalModeTabBar);
+    Class btnCls = %c(AWENormalModeTabBarGeneralButton);
+    while (cur && tabBarCls && ![cur isKindOfClass:tabBarCls]) {
+        cur = cur.superview;
+    }
+    if (!cur) {
+        return NO;
+    }
+    BOOL hideFriends = DYYYGetBool(@"DYYYHideFriendsButton");
+    for (UIView *sub in cur.subviews) {
+        if (btnCls && [sub isKindOfClass:btnCls]) {
+            AWENormalModeTabBarGeneralButton *btn = (AWENormalModeTabBarGeneralButton *)sub;
+            if (btn.status == 2 &&
+                ([btn.accessibilityLabel isEqualToString:@"首页"] ||
+                 ([btn.accessibilityLabel containsString:@"朋友"] && !hideFriends))) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+%hook AWENormalModeTabBarBlurView
+
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && DYYYTabBarIsOnVideoTab(self))) {
+        self.hidden = YES;
+        %orig([UIColor clearColor]);
+        return;
+    }
+    %orig;
+}
+
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && DYYYTabBarIsOnVideoTab(self)))) {
+        %orig(YES);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook AWENormalModeTabBarGradientView
+
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && (DYYYGetBool(@"DYYYHideBottomBg") || (DYYYGetBool(@"DYYYEnableFullScreen") && DYYYTabBarIsOnVideoTab(self)))) {
+        %orig(YES);
+        return;
+    }
+    %orig;
 }
 
 %end
@@ -8474,12 +9403,19 @@ static Class tabBarButtonClass = nil;
 
 %hook AWECommentContainerViewController
 
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DYYYPauseVideoForCommentVC(self);
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     dyyyCommentViewVisible = YES;
     updateSpeedButtonVisibility();
     updateClearButtonVisibility();
     updateAutoPlayButtonVisibility();
+    DYYYPauseVideoForCommentVC(self);
+
     NSString *transparentValue = [[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYTopBarTransparent"];
     if (transparentValue && transparentValue.length > 0) {
         CGFloat alphaValue = [transparentValue floatValue];
@@ -8504,6 +9440,7 @@ static Class tabBarButtonClass = nil;
     updateSpeedButtonVisibility();
     updateClearButtonVisibility();
     updateAutoPlayButtonVisibility();
+    DYYYResumeVideoAfterCommentClosed();
 }
 
 - (void)viewDidLayoutSubviews {
@@ -8532,12 +9469,7 @@ static Class tabBarButtonClass = nil;
     Class containerViewClass = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputContainerView");
     NSArray<UIView *> *containerViews = [DYYYUtils findAllSubviewsOfClass:containerViewClass inContainer:self.view];
     for (UIView *containerView in containerViews) {
-        containerView.backgroundColor = [UIColor clearColor];
-        for (UIView *subview in containerView.subviews) {
-            if (!subview.hidden && subview.backgroundColor && CGColorGetAlpha(subview.backgroundColor.CGColor) >= 0.85) {
-                [DYYYUtils applyBlurEffectToView:subview transparency:userTransparency blurViewTag:999];
-            }
-        }
+        [DYYYUtils styleCommentInputContainerForBlur:containerView];
     }
 
     Class middleContainerClass = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer");
@@ -8567,11 +9499,7 @@ static Class tabBarButtonClass = nil;
                 }
             }
         } else {
-            for (UIView *subview in middleContainer.subviews) {
-                if (!subview.hidden && subview.backgroundColor && CGColorGetAlpha(subview.backgroundColor.CGColor) >= 0.85) {
-                    [DYYYUtils applyBlurEffectToView:subview transparency:MIN(userTransparency, 0.35f) blurViewTag:999];
-                }
-            }
+            [DYYYUtils styleCommentInputContainerForBlur:middleContainer];
         }
     }
 }
@@ -8870,7 +9798,7 @@ static void DYYYEnsureFloatClearButtonAttached(void) {
     updateClearButtonVisibility();
 }
 
-// 使用弱引用集合准确追踪当前活跃的视频播放交互控制器，避免滑动切换视频时前一个 cell 的 viewDidDisappear 误隐藏悬浮按钮
+// 使用弱引用集合准确追踪当前活跃的视频播放交互控制器，并通过真实窗口可见性判断确保悬浮按钮仅在视频播放页显示
 static NSHashTable *DYYYActivePlayInteractionVCs(void) {
     static NSHashTable *table = nil;
     static dispatch_once_t onceToken;
@@ -8878,6 +9806,124 @@ static NSHashTable *DYYYActivePlayInteractionVCs(void) {
         table = [NSHashTable weakObjectsHashTable];
     });
     return table;
+}
+
+static UIViewController *DYYYTopMostActiveVC(UIWindow *window) {
+    UIViewController *vc = window.rootViewController;
+    for (int depth = 0; vc && depth < 16; depth++) {
+        if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+            vc = vc.presentedViewController;
+        } else if ([vc isKindOfClass:[UINavigationController class]]) {
+            UIViewController *top = ((UINavigationController *)vc).topViewController;
+            if (!top || top == vc) break;
+            vc = top;
+        } else if ([vc isKindOfClass:[UITabBarController class]]) {
+            UIViewController *sel = ((UITabBarController *)vc).selectedViewController;
+            if (!sel || sel == vc) break;
+            vc = sel;
+        } else if ([vc respondsToSelector:@selector(selectedViewController)]) {
+            id selObj = [vc performSelector:@selector(selectedViewController)];
+            if (![selObj isKindOfClass:[UIViewController class]] || selObj == vc) break;
+            vc = (UIViewController *)selObj;
+        } else {
+            break;
+        }
+    }
+    return vc;
+}
+
+static BOOL DYYYIsVCInSubtree(UIViewController *vc, UIViewController *ancestor) {
+    if (!vc || !ancestor) {
+        return NO;
+    }
+    UIViewController *cur = vc;
+    for (int depth = 0; cur && depth < 20; depth++) {
+        if (cur == ancestor) {
+            return YES;
+        }
+        cur = cur.parentViewController;
+    }
+    return NO;
+}
+
+static BOOL DYYYIsPlayInteractionVCVisibleOnScreen(UIViewController *vc, UIWindow *window, UIViewController *topActiveVC) {
+    if (!vc || !vc.isViewLoaded || !window) {
+        return NO;
+    }
+    UIView *v = vc.view;
+    if (!v || v.window != window || v.hidden || v.alpha <= 0.05) {
+        return NO;
+    }
+    UIView *cur = v.superview;
+    while (cur && cur != window) {
+        if (cur.hidden || cur.alpha <= 0.05) {
+            return NO;
+        }
+        cur = cur.superview;
+    }
+    CGRect rectInWindow = [v convertRect:v.bounds toView:window];
+    CGRect inter = CGRectIntersection(rectInWindow, window.bounds);
+    if (CGRectIsNull(inter) ||
+        inter.size.width < window.bounds.size.width * 0.55 ||
+        inter.size.height < window.bounds.size.height * 0.55) {
+        return NO;
+    }
+    if (topActiveVC && !DYYYIsVCInSubtree(vc, topActiveVC)) {
+        return NO;
+    }
+    if ([vc respondsToSelector:@selector(isCommentVCShowing)]) {
+        if ([(AWEPlayInteractionViewController *)vc isCommentVCShowing]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static BOOL DYYYHasVisiblePlayInteractionOnScreen(void) {
+    UIWindow *window = [DYYYUtils getActiveWindow];
+    if (!window) {
+        return NO;
+    }
+    UIViewController *topActiveVC = DYYYTopMostActiveVC(window);
+    NSArray *vcs = [DYYYActivePlayInteractionVCs() allObjects];
+    for (UIViewController *vc in vcs) {
+        if (DYYYIsPlayInteractionVCVisibleOnScreen(vc, window, topActiveVC)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void DYYYRefreshAllFloatingButtonsVisibility(void) {
+    void (^work)(void) = ^{
+        BOOL visible = DYYYHasVisiblePlayInteractionOnScreen();
+        dyyyInteractionViewVisible = visible;
+        isInPlayInteractionVC = visible;
+        updateSpeedButtonVisibility();
+        updateClearButtonVisibility();
+        updateAutoPlayButtonVisibility();
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), work);
+    }
+}
+
+static void DYYYScheduleFloatingButtonsVisibilityRefresh(void) {
+    if (!speedButton && !hideButton && !autoPlayButton &&
+        !isFloatSpeedButtonEnabled && !isFloatAutoPlayButtonEnabled) {
+        return;
+    }
+    DYYYRefreshAllFloatingButtonsVisibility();
+    static BOOL delayedPending = NO;
+    if (!delayedPending) {
+        delayedPending = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            delayedPending = NO;
+            DYYYRefreshAllFloatingButtonsVisibility();
+        });
+    }
 }
 
 static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController *interactionVC) {
@@ -8944,38 +9990,36 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     [DYYYActivePlayInteractionVCs() addObject:self];
-    isInPlayInteractionVC = YES;
-    dyyyInteractionViewVisible = YES;
     if (![self respondsToSelector:@selector(isCommentVCShowing)] || !self.isCommentVCShowing) {
         dyyyCommentViewVisible = NO;
     }
     DYYYEnsureFloatSpeedButtonAttached(self);
     DYYYEnsureFloatClearButtonAttached();
     DYYYEnsureAutoPlayButtonAttached();
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     [DYYYActivePlayInteractionVCs() addObject:self];
-    isInPlayInteractionVC = YES;
-    dyyyInteractionViewVisible = YES;
     if (![self respondsToSelector:@selector(isCommentVCShowing)] || !self.isCommentVCShowing) {
         dyyyCommentViewVisible = NO;
     }
     DYYYEnsureFloatSpeedButtonAttached(self);
     DYYYEnsureFloatClearButtonAttached();
     DYYYEnsureAutoPlayButtonAttached();
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
 }
 
 - (void)viewDidLayoutSubviews {
     %orig;
 
-    if (DYYYHasPlayInteractionRightStack(self.view)) {
+    if (self.view.window && !self.view.hidden && DYYYHasPlayInteractionRightStack(self.view)) {
         [DYYYActivePlayInteractionVCs() addObject:self];
-        dyyyInteractionViewVisible = YES;
         DYYYEnsureFloatSpeedButtonAttached(self);
         DYYYEnsureFloatClearButtonAttached();
         DYYYEnsureAutoPlayButtonAttached();
+        DYYYRefreshAllFloatingButtonsVisibility();
     }
 
     UIWindow *keyWindow = [DYYYUtils getActiveWindow];
@@ -9042,16 +10086,19 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
     }
 }
 
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    [DYYYActivePlayInteractionVCs() removeObject:self];
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
+}
+
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     [DYYYActivePlayInteractionVCs() removeObject:self];
-    dyyyInteractionViewVisible = (DYYYActivePlayInteractionVCs().count > 0);
-    if (!dyyyInteractionViewVisible) {
+    if (!DYYYHasVisiblePlayInteractionOnScreen()) {
         dyyyCommentViewVisible = [self respondsToSelector:@selector(isCommentVCShowing)] ? self.isCommentVCShowing : NO;
     }
-    updateSpeedButtonVisibility();
-    updateClearButtonVisibility();
-    updateAutoPlayButtonVisibility();
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
 }
 
 %new
@@ -9419,17 +10466,29 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
     if (hideButton && hideButton.isElementsHidden) {
         [hideButton hideUIElements];
     }
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
       isAppInTransition = NO;
     });
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
+}
+
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
     isAppInTransition = YES;
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
       isAppInTransition = NO;
     });
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    DYYYScheduleFloatingButtonsVisibilityRefresh();
 }
 %end
 
@@ -9437,11 +10496,13 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     isPureViewVisible = YES;
+    DYYYRefreshAllFloatingButtonsVisibility();
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     isPureViewVisible = NO;
+    DYYYRefreshAllFloatingButtonsVisibility();
 }
 %end
 
@@ -9972,18 +11033,39 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
                 self.transform = CGAffineTransformIdentity;
             }
         }
-        // 左侧元素的处理逻辑（直接基于 bounds 计算左底锚点位移，杜绝偶发漏缩放/重复缩放跳变）
+        // 左侧元素的处理逻辑（直接基于 bounds 计算左底锚点位移，并避让日常视频快捷回复表情栏）
         else if (isLeftStack) {
             NSString *scaleValue = [[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYNicknameScale"];
             CGFloat scale = (scaleValue.length > 0) ? [scaleValue floatValue] : 1.0;
-            CGAffineTransform targetTransform = CGAffineTransformIdentity;
+            CGFloat w = self.bounds.size.width;
+            CGFloat h = self.bounds.size.height;
+            CGFloat left_tx = 0.0;
+            CGFloat ty = 0.0;
             if (scale > 0 && fabs(scale - 1.0) >= 0.001) {
-                CGFloat w = self.bounds.size.width;
-                CGFloat h = self.bounds.size.height;
-                CGFloat left_tx = -(w - w * scale) * 0.5;
-                CGFloat ty = (h - h * scale) * 0.5;
-                targetTransform = CGAffineTransformMake(scale, 0, 0, scale, left_tx, ty);
+                left_tx = -(w - w * scale) * 0.5;
+                ty = (h - h * scale) * 0.5;
+            } else {
+                scale = 1.0;
             }
+
+            // 修复日常视频（限时日常）快捷表情回复栏与昵称/文案重叠
+            if (viewController.isViewLoaded && viewController.view && self.superview) {
+                CGRect replyRect = DYYYFindVisibleFastReplyRectInContainer(viewController.view);
+                if (!CGRectIsNull(replyRect)) {
+                    CGPoint baseCenterInVC = [self.superview convertPoint:self.center toView:viewController.view];
+                    CGFloat scaledH = h * scale;
+                    CGFloat scaledMaxY = baseCenterInVC.y + scaledH * 0.5 + ty;
+                    CGFloat scaledMinY = baseCenterInVC.y - scaledH * 0.5 + ty;
+                    if (scaledMaxY > CGRectGetMinY(replyRect) - 6.0 && scaledMinY < CGRectGetMaxY(replyRect)) {
+                        CGFloat lift = scaledMaxY - CGRectGetMinY(replyRect) + 8.0;
+                        if (lift > 0.0 && lift < 180.0) {
+                            ty -= lift;
+                        }
+                    }
+                }
+            }
+
+            CGAffineTransform targetTransform = CGAffineTransformMake(scale, 0, 0, scale, left_tx, ty);
             if (!CGAffineTransformEqualToTransform(self.transform, targetTransform)) {
                 self.transform = targetTransform;
             }
@@ -10305,6 +11387,18 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 
 %end
 
+%hook AWEIMFeedVideoQuickReplayInputViewController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideReply")) {
+        [self.view removeFromSuperview];
+        return;
+    }
+}
+
+%end
+
 %hook AWEAwemeDetailTableView
 
 - (void)setFrame:(CGRect)frame {
@@ -10344,8 +11438,18 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 
 %hook CommentInputContainerView
 
+- (void)didMoveToWindow {
+    %orig;
+    if (DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        [DYYYUtils styleCommentInputContainerForBlur:(UIView *)self];
+    }
+}
+
 - (void)layoutSubviews {
     %orig;
+    if (DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        [DYYYUtils styleCommentInputContainerForBlur:(UIView *)self];
+    }
     UIViewController *parentVC = nil;
     if ([self respondsToSelector:@selector(viewController)]) {
         id viewController = [self performSelector:@selector(viewController)];
@@ -10370,15 +11474,6 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
             target.hidden = ([(UIView *)self frame].size.height == gCurrentTabBarHeight);
         }
     }
-}
-
-%end
-
-// 聊天视频底部评论框背景（41.7.0 修复：详情页保持原生高度，不再清空父容器底色以免底部条错位）
-%hook AWEIMFeedBottomQuickEmojiInputBar
-
-- (void)layoutSubviews {
-    %orig;
 }
 
 %end
@@ -10694,6 +11789,21 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
 
 %hook AWEDPlayerProgressContainerView
 
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && DYYYIsDarkOpaqueColor(backgroundColor)) {
+        %orig([UIColor clearColor]);
+        return;
+    }
+    %orig;
+}
+
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && [subview isMemberOfClass:[UIView class]] && DYYYIsDarkOpaqueColor(subview.backgroundColor)) {
+        subview.backgroundColor = [UIColor clearColor];
+    }
+}
+
 - (void)setAlpha:(CGFloat)alpha {
     BOOL isApplyingGlobal = (dyyyGlobalTransparencyMutationDepth > 0);
     if (!isApplyingGlobal) {
@@ -10715,6 +11825,7 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
 - (void)didMoveToWindow {
     %orig;
     objc_setAssociatedObject(self, &kDYYYGlobalTransparencyContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DYYYClearProgressContainerDarkBackgrounds(self);
     if (self.window) {
         [self dyyy_applyGlobalTransparency];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(dyyy_applyGlobalTransparency) name:kDYYYGlobalTransparencyDidChangeNotification object:nil];
@@ -10730,24 +11841,7 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
 
 - (void)layoutSubviews {
     %orig;
-
-    if (![[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYEnableFullScreen"]) {
-        return;
-    }
-
-    for (UIView *subview in self.subviews) {
-        if ([subview isMemberOfClass:[UIView class]]) {
-            UIColor *bgColor = subview.backgroundColor;
-            if (bgColor) {
-                CGFloat h, s, v, a;
-                if ([bgColor getHue:&h saturation:&s brightness:&v alpha:&a]) {
-                    if (v < 0.2) {
-                        subview.backgroundColor = [UIColor clearColor];
-                    }
-                }
-            }
-        }
-    }
+    DYYYClearProgressContainerDarkBackgrounds(self);
 }
 
 %end
@@ -10846,12 +11940,144 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
 %end
 %end
 
-// 41.7.0 适配：评论区开启毛玻璃时清除复用 Cell / Header 内作者名、时间/IP、展开回复等标签的白色实心底块
+// 41.7.0 适配：禁止上传主页与视频访客记录（DYYYDisableVisitorRecord）
+%hook AWEProfileRecordHelper
+
++ (void)postProfileRecordWithParams:(id)params {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord")) {
+        return;
+    }
+    %orig;
+}
+
++ (void)postProfileRecordWithParams:(id)params completionBlock:(id)block {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord")) {
+        return;
+    }
+    %orig;
+}
+
++ (void)postProfileRecordWithKey:(id)key valueDic:(id)dic {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord")) {
+        return;
+    }
+    %orig;
+}
+
++ (void)postProfileRecordWithKey:(id)key valueDic:(id)dic completionBlock:(id)block {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord")) {
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook AWENetworkService
+
++ (id)requestWithRequest:(AWENetworkRequest *)request {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord") &&
+        [request respondsToSelector:@selector(urlString)] &&
+        DYYYIsVisitorRecordURLString(request.urlString)) {
+        return nil;
+    }
+    return %orig;
+}
+
++ (id)_requestWithRequest:(AWENetworkRequest *)request {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord") &&
+        [request respondsToSelector:@selector(urlString)] &&
+        DYYYIsVisitorRecordURLString(request.urlString)) {
+        return nil;
+    }
+    return %orig;
+}
+
++ (id)postWithURLString:(NSString *)urlstring params:(id)params completion:(id)completion {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord") && DYYYIsVisitorRecordURLString(urlstring)) {
+        return nil;
+    }
+    return %orig;
+}
+
++ (id)postWithURLString:(NSString *)urlstring params:(id)params headers:(id)headers completion:(id)completion {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord") && DYYYIsVisitorRecordURLString(urlstring)) {
+        return nil;
+    }
+    return %orig;
+}
+
++ (id)postWithURLString:(NSString *)urlstring params:(id)params modelClass:(Class)modelClass completion:(id)completion {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord") && DYYYIsVisitorRecordURLString(urlstring)) {
+        return nil;
+    }
+    return %orig;
+}
+
++ (id)postWithURLString:(NSString *)urlstring params:(id)params responseBlock:(id)responseBlock completionBlock:(id)completionBlock {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord") && DYYYIsVisitorRecordURLString(urlstring)) {
+        return nil;
+    }
+    return %orig;
+}
+
++ (id)postWithURLString:(NSString *)urlstring params:(id)params needCommonParams:(BOOL)needCommonParams completion:(id)completion {
+    if (DYYYGetBool(@"DYYYDisableVisitorRecord") && DYYYIsVisitorRecordURLString(urlstring)) {
+        return nil;
+    }
+    return %orig;
+}
+
+%end
+
+// 41.7.0 适配：移除发布评论后出现的「去发布作品」引导入口（DYYYHideCommentPublishWork）
+%group DYYYCommentPublishGuideComponentGroup
+%hook AWECommentPanelListSwiftImpl_CommentCellAwemePublishGuideComponent
+
+- (id)buildVirtualView:(id)view {
+    if (DYYYGetBool(@"DYYYHideCommentPublishWork")) {
+        return nil;
+    }
+    return %orig;
+}
+
+%end
+%end
+
+%group DYYYCommentPublishLabelComponentGroup
+%hook AWECommentPanelListSwiftImpl_CommentCellPublishLabelComponent
+
+- (id)buildVirtualView:(id)view {
+    if (DYYYGetBool(@"DYYYHideCommentPublishWork")) {
+        return nil;
+    }
+    return %orig;
+}
+
+%end
+%end
+
+%group DYYYCommentNoticePublishLabelComponentGroup
+%hook AWECommentSwiftBizUI_TemplateCellBizNoitcePublishLabelComponent
+
+- (id)buildVirtualView:(id)view {
+    if (DYYYGetBool(@"DYYYHideCommentPublishWork")) {
+        return nil;
+    }
+    return %orig;
+}
+
+%end
+%end
+
+// 41.7.0 适配：评论区开启毛玻璃时清除复用 Cell / Header 内作者名、时间/IP、展开回复等标签的白色实心底块 + 兜底隐藏「去发布作品」
 %hook UICollectionReusableView
 
 - (void)layoutSubviews {
     %orig;
-    if (!DYYYGetBool(@"DYYYEnableCommentBlur")) {
+    BOOL enableBlur = DYYYGetBool(@"DYYYEnableCommentBlur");
+    BOOL hidePublishWork = DYYYGetBool(@"DYYYHideCommentPublishWork");
+    if (!enableBlur && !hidePublishWork) {
         return;
     }
     NSString *clsName = NSStringFromClass([self class]);
@@ -10864,7 +12090,12 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
         }
     }
     if (isCommentView) {
-        [DYYYUtils clearCommentCellLabelBackgroundsInView:self];
+        if (enableBlur) {
+            [DYYYUtils clearCommentCellLabelBackgroundsInView:self];
+        }
+        if (hidePublishWork) {
+            DYYYHidePublishWorkGuideInView(self);
+        }
     }
 }
 
@@ -10893,6 +12124,119 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
 
 %end
 
+
+%hook UITableViewHeaderFooterView
+
+- (void)layoutSubviews {
+    %orig;
+    if (!DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        return;
+    }
+    NSString *clsName = NSStringFromClass([self class]);
+    BOOL isCommentView = ([clsName containsString:@"Comment"] || [clsName containsString:@"comment"]);
+    if (!isCommentView) {
+        UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:self];
+        if (vc) {
+            NSString *vcName = NSStringFromClass([vc class]);
+            isCommentView = ([vcName containsString:@"Comment"] || [vcName containsString:@"comment"]);
+        }
+    }
+    if (isCommentView) {
+        [DYYYUtils clearCommentCellLabelBackgroundsInView:self];
+    }
+}
+
+%end
+
+// 41.7.0 适配：定向拦截「展开 N 条回复」Footer、输入框中段与输入框文本区的白块/灰底
+%group DYYYCommentBaseFooterBlurGroup
+%hook AWECommentPanelListSwiftImpl_CommentBaseFooterView
+
+- (void)layoutSubviews {
+    %orig;
+    if (DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        [DYYYUtils clearCommentCellLabelBackgroundsInView:self];
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        [DYYYUtils clearCommentCellLabelBackgroundsInView:self];
+    }
+}
+
+- (void)onAWEUIThemeChange {
+    %orig;
+    if (DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        [DYYYUtils clearCommentCellLabelBackgroundsInView:self];
+    }
+}
+
+%end
+%end
+
+%group DYYYCommentInputMiddleBlurGroup
+%hook AWECommentInputViewSwiftImpl_CommentInputViewMiddleContainer
+
+- (void)layoutSubviews {
+    %orig;
+    if (DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        [DYYYUtils styleCommentInputContainerForBlur:self];
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        [DYYYUtils styleCommentInputContainerForBlur:self];
+    }
+}
+
+%end
+%end
+
+%group DYYYCommentInputTextBlurGroup
+%hook AWECommentInputViewSwiftImpl_CommentInputTextView
+
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if (DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        UIView *selfView = (UIView *)self;
+        %orig([UIColor clearColor]);
+        selfView.opaque = NO;
+        selfView.layer.opaque = NO;
+        return;
+    }
+    %orig(backgroundColor);
+}
+
+- (void)layoutSubviews {
+    %orig;
+    if (DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        UIView *selfView = (UIView *)self;
+        selfView.backgroundColor = [UIColor clearColor];
+        selfView.layer.backgroundColor = [UIColor clearColor].CGColor;
+        selfView.opaque = NO;
+        if ([self respondsToSelector:@selector(internalTextView)]) {
+            UIView *tv = [self performSelector:@selector(internalTextView)];
+            if ([tv isKindOfClass:[UIView class]]) {
+                tv.backgroundColor = [UIColor clearColor];
+                tv.layer.backgroundColor = [UIColor clearColor].CGColor;
+                tv.opaque = NO;
+            }
+        }
+        for (UIView *sub in selfView.subviews) {
+            if (![sub isKindOfClass:[UIImageView class]]) {
+                sub.backgroundColor = [UIColor clearColor];
+                sub.layer.backgroundColor = [UIColor clearColor].CGColor;
+                sub.opaque = NO;
+            }
+        }
+    }
+}
+
+%end
+%end
 
 // 隐藏键盘 AI
 static __weak UIView *cachedHideView = nil;
@@ -11007,6 +12351,48 @@ static void findTargetViewInView(UIView *view) {
                                            ?: objc_getClass("_TtC16AWELiveSwiftImpl43AWELivePreStreamQuitRoomCommonAlertBasePage");
         if (liveRecommendBaseClass) {
             %init(DYYYLiveRecommendGuideGroup, AWELiveSwiftImpl_AWELivePreStreamQuitRoomCommonAlertBasePage = liveRecommendBaseClass);
+        }
+
+        Class commentCopyElemClass = objc_getClass("AWECommentLongPressPanelSwiftImpl.CommentLongPressPanelCopyElement")
+                                         ?: objc_getClass("_TtC33AWECommentLongPressPanelSwiftImpl32CommentLongPressPanelCopyElement");
+        if (commentCopyElemClass) {
+            %init(DYYYCommentCopyElementGroup, AWECommentLongPressPanelSwiftImpl_CommentLongPressPanelCopyElement = commentCopyElemClass);
+        }
+
+        Class commentPublishGuideClass = objc_getClass("_TtCV28AWECommentPanelListSwiftImpl6NEWAPI37CommentCellAwemePublishGuideComponent")
+                                             ?: objc_getClass("AWECommentPanelListSwiftImpl.NEWAPI.CommentCellAwemePublishGuideComponent");
+        if (commentPublishGuideClass) {
+            %init(DYYYCommentPublishGuideComponentGroup, AWECommentPanelListSwiftImpl_CommentCellAwemePublishGuideComponent = commentPublishGuideClass);
+        }
+
+        Class commentPublishLabelClass = objc_getClass("_TtCV28AWECommentPanelListSwiftImpl6NEWAPI32CommentCellPublishLabelComponent")
+                                             ?: objc_getClass("AWECommentPanelListSwiftImpl.NEWAPI.CommentCellPublishLabelComponent");
+        if (commentPublishLabelClass) {
+            %init(DYYYCommentPublishLabelComponentGroup, AWECommentPanelListSwiftImpl_CommentCellPublishLabelComponent = commentPublishLabelClass);
+        }
+
+        Class commentNoticePublishLabelClass = objc_getClass("AWECommentSwiftBizUI.TemplateCellBizNoitcePublishLabelComponent")
+                                                   ?: objc_getClass("_TtC20AWECommentSwiftBizUI42TemplateCellBizNoitcePublishLabelComponent");
+        if (commentNoticePublishLabelClass) {
+            %init(DYYYCommentNoticePublishLabelComponentGroup, AWECommentSwiftBizUI_TemplateCellBizNoitcePublishLabelComponent = commentNoticePublishLabelClass);
+        }
+
+        Class commentBaseFooterClass = objc_getClass("AWECommentPanelListSwiftImpl.CommentBaseFooterView")
+                                           ?: objc_getClass("_TtC28AWECommentPanelListSwiftImpl21CommentBaseFooterView");
+        if (commentBaseFooterClass) {
+            %init(DYYYCommentBaseFooterBlurGroup, AWECommentPanelListSwiftImpl_CommentBaseFooterView = commentBaseFooterClass);
+        }
+
+        Class commentInputMiddleClass = objc_getClass("AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer")
+                                            ?: objc_getClass("_TtC28AWECommentInputViewSwiftImpl31CommentInputViewMiddleContainer");
+        if (commentInputMiddleClass) {
+            %init(DYYYCommentInputMiddleBlurGroup, AWECommentInputViewSwiftImpl_CommentInputViewMiddleContainer = commentInputMiddleClass);
+        }
+
+        Class commentInputTextClass = objc_getClass("AWECommentInputViewSwiftImpl.CommentInputTextView")
+                                          ?: objc_getClass("_TtC28AWECommentInputViewSwiftImpl20CommentInputTextView");
+        if (commentInputTextClass) {
+            %init(DYYYCommentInputTextBlurGroup, AWECommentInputViewSwiftImpl_CommentInputTextView = commentInputTextClass);
         }
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
