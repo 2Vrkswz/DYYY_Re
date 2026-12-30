@@ -510,6 +510,39 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @interface AWECommentInputFastEmojiBar : UIStackView
 @end
 
+@interface AWEPlayInteractionBottomButtonFastReplyComponent : NSObject
+@property(retain, nonatomic) UIView *buttonView;
+- (void)showFastReplyView:(id)view;
+- (void)updateFastReplyView;
+@end
+
+@interface AWEPlayInteractionDiversionBar : UIView
+- (void)applyContent:(id)content;
+@end
+
+@interface AWEPlayInteractionNewDiversionBarBottomElement : NSObject
+@property(retain, nonatomic) AWEPlayInteractionDiversionBar *diversionBarView;
+- (id)activateInfoWithData:(id)data;
+- (void)layoutElementView;
+- (void)applyViewModelToView;
+- (void)applyViewModelToViewAnimated:(BOOL)animated duration:(double)duration;
+@end
+
+@interface AWEDouYinSelectUGBottomBarController : NSObject
+@property(retain, nonatomic) UIView *appGuideView;
+@property(retain, nonatomic) UIView *appGuideContainer;
+- (BOOL)canShowBottomBarForAweme:(id)aweme;
+- (void)updateBottomBarWithAweme:(id)aweme updateTiming:(long long)timing;
+- (void)bottomBarAddedToContainer:(id)container;
+@end
+
+@interface AWEDouYinSelectUGBottomBarContainerView : UIView
+@end
+
+@interface AWEFeedMeetMusicView : UIView
+- (void)updateAnchor:(id)anchor;
+@end
+
 @interface AWEAdAvatarView : UIView
 @property(nonatomic, retain) UIButton *avatarButton;
 @end
@@ -554,10 +587,12 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @end
 
 @interface AWEFeedTableViewController : UIViewController
+@property(retain, nonatomic) UITableView *tableView;
 - (double)tableView:(id)view heightForRowAtIndexPath:(id)path;
 - (double)cellHeight;
 - (double)tableViewBottomInsetForAllPlatform;
 - (double)smartSlidePageSnapCellHeightForIndex:(long long)index;
+- (void)applyTableViewLayoutForAllPlatform;
 @end
 
 @interface AWEFeedTableView : UIView
@@ -567,6 +602,17 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @end
 
 @interface AWECommentContainerViewController : UIViewController
+- (void)dismiss;
+- (void)dismissWithAnimated:(BOOL)animated;
+- (void)dismissWithAnimated:(BOOL)animated completion:(id)completion;
+- (void)dismissFromFullScreen;
+- (void)dismissWithCloseMethod:(id)method;
+- (void)dismissVCFromTap;
+- (void)dismissVCFrom:(long long)vcfrom;
+- (void)dismissVCWithUserInfo:(id)info;
+@end
+
+@interface AWECommentMediaFeedViewController : UIViewController
 @end
 
 @interface AWECommentInputViewController : UIViewController

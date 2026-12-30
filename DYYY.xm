@@ -83,7 +83,12 @@ static BOOL DYYYIsInDetailVideoPage(UIViewController *vc) {
             [clsName containsString:@"UserHomeViewController"] ||
             [clsName containsString:@"ProfileViewController"] ||
             [clsName containsString:@"IMFeed"] ||
-            [clsName containsString:@"ChatVideo"]) {
+            [clsName containsString:@"ChatVideo"] ||
+            [clsName containsString:@"Story25"] ||
+            [clsName containsString:@"AWEStoryPlaySwiftImpl"] ||
+            [clsName containsString:@"StoryDetail"] ||
+            [clsName containsString:@"MomentDetail"] ||
+            [clsName containsString:@"CloseFriendsMoment"]) {
             return YES;
         }
         if ([cur respondsToSelector:@selector(referString)]) {
@@ -113,18 +118,19 @@ static BOOL DYYYIsInDetailVideoPage(UIViewController *vc) {
     return NO;
 }
 
-static CGRect DYYYFindVisibleFastReplyRectInContainer(UIView *container) {
-    if (!container) {
+static CGRect DYYYSearchFastReplyRectInRoot(UIView *searchRoot, UIView *coordView) {
+    if (!searchRoot || !coordView) {
         return CGRectNull;
     }
     Class newFastCls = %c(AFDNewFastReplyView);
     Class fastCls = %c(AFDFastReplyView);
     Class emojiBarCls = %c(AWECommentInputFastEmojiBar);
 
-    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:container];
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:searchRoot];
     NSInteger visited = 0;
-    const NSInteger maxNodes = 320;
+    const NSInteger maxNodes = 1200;
     CGRect bestRect = CGRectNull;
+    CGFloat coordH = coordView.bounds.size.height;
 
     while (queue.count > 0 && visited < maxNodes) {
         UIView *v = queue.firstObject;
@@ -133,12 +139,14 @@ static CGRect DYYYFindVisibleFastReplyRectInContainer(UIView *container) {
         if (v.hidden || v.alpha <= 0.05) {
             continue;
         }
+        const char *clsName = class_getName([v class]);
         BOOL isFastReply = (newFastCls && [v isKindOfClass:newFastCls]) ||
                            (fastCls && [v isKindOfClass:fastCls]) ||
-                           (emojiBarCls && [v isKindOfClass:emojiBarCls]);
+                           (emojiBarCls && [v isKindOfClass:emojiBarCls]) ||
+                           (clsName && strstr(clsName, "FastReplyView") != NULL);
         if (isFastReply) {
-            CGRect r = [v convertRect:v.bounds toView:container];
-            if (r.size.width >= 100.0 && r.size.height >= 18.0 && CGRectGetMinY(r) > container.bounds.size.height * 0.4) {
+            CGRect r = [v convertRect:v.bounds toView:coordView];
+            if (r.size.width >= 100.0 && r.size.height >= 18.0 && CGRectGetMinY(r) > coordH * 0.40) {
                 bestRect = CGRectIsNull(bestRect) ? r : CGRectUnion(bestRect, r);
             }
             continue;
@@ -150,24 +158,164 @@ static CGRect DYYYFindVisibleFastReplyRectInContainer(UIView *container) {
     return bestRect;
 }
 
+static CGRect DYYYFindVisibleFastReplyRectInContainer(UIView *container) {
+    if (!container) {
+        return CGRectNull;
+    }
+    CGRect rect = DYYYSearchFastReplyRectInRoot(container, container);
+    if (CGRectIsNull(rect) && container.superview) {
+        rect = DYYYSearchFastReplyRectInRoot(container.superview, container);
+    }
+    return rect;
+}
+
 static void DYYYTriggerLeftStackRelayoutForFastReply(UIView *fastReplyView) {
     if (!fastReplyView || fastReplyView.hidden || fastReplyView.alpha <= 0.05) {
         return;
     }
+    UIView *targetContainer = nil;
     UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:fastReplyView];
-    if (![vc isKindOfClass:%c(AWEPlayInteractionViewController)] || !vc.isViewLoaded) {
+    Class playInterCls = %c(AWEPlayInteractionViewController);
+    UIViewController *cur = vc;
+    for (int depth = 0; cur && depth < 8; depth++) {
+        if (playInterCls && [cur isKindOfClass:playInterCls] && cur.isViewLoaded && cur.view) {
+            targetContainer = cur.view;
+            break;
+        }
+        cur = cur.parentViewController;
+    }
+    if (!targetContainer) {
+        UIView *p = fastReplyView.superview;
+        for (int depth = 0; p && depth < 6; depth++) {
+            if (p.bounds.size.height >= 300.0 && p.bounds.size.width >= 250.0) {
+                targetContainer = p;
+                break;
+            }
+            p = p.superview;
+        }
+    }
+    if (!targetContainer) {
         return;
     }
-    NSArray<UIView *> *stacks = [DYYYUtils findAllSubviewsOfClass:%c(AWEElementStackView) inContainer:vc.view];
+    NSArray<UIView *> *stacks = [DYYYUtils findAllSubviewsOfClass:%c(AWEElementStackView) inContainer:targetContainer];
     for (UIView *stack in stacks) {
-        if (!stack.hidden && stack.bounds.size.width > 80.0 && stack.bounds.size.width < vc.view.bounds.size.width * 0.85) {
+        if (!stack.hidden && stack.bounds.size.width > 80.0 && stack.bounds.size.width < targetContainer.bounds.size.width * 0.85) {
             [stack setNeedsLayout];
         }
     }
+    __weak UIView *weakContainer = targetContainer;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *c = weakContainer;
+        if (!c || !c.window) {
+            return;
+        }
+        NSArray<UIView *> *delayedStacks = [DYYYUtils findAllSubviewsOfClass:%c(AWEElementStackView) inContainer:c];
+        for (UIView *stack in delayedStacks) {
+            if (!stack.hidden && stack.bounds.size.width > 80.0 && stack.bounds.size.width < c.bounds.size.width * 0.85) {
+                [stack setNeedsLayout];
+            }
+        }
+    });
 }
 
 static __weak id gDYYYPausedCommentStateDelegate = nil;
 static __weak id gDYYYPausedPlayerObjForComment = nil;
+static __weak UIViewController *gDYYYCommentHostTopVC = nil;
+static __weak UIViewController *gDYYYActivePausedCommentVC = nil;
+static BOOL gDYYYVideoLockedPausedByComment = NO;
+static NSInteger gDYYYCommentMediaPreviewVisibleCount = 0;
+static char kDYYYCommentReallyDismissingKey;
+
+static BOOL DYYYShouldBlockAutoPlayForLockedPlayer(id playerObj) {
+    if (!gDYYYVideoLockedPausedByComment || !DYYYGetBool(@"DYYYPauseVideoWhenCommentOpen") || !playerObj) {
+        return NO;
+    }
+    id lockedPlayer = gDYYYPausedPlayerObjForComment;
+    if (lockedPlayer && playerObj == lockedPlayer) {
+        return YES;
+    }
+    id lockedDelegate = gDYYYPausedCommentStateDelegate;
+    if (lockedDelegate && playerObj == lockedDelegate) {
+        return YES;
+    }
+    if (lockedPlayer && [lockedPlayer respondsToSelector:@selector(playVideoViewController)]) {
+        id inner = [lockedPlayer performSelector:@selector(playVideoViewController)];
+        if (inner && inner == playerObj) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void DYYYReleaseCommentPauseLockIfRecycled(id playerObj) {
+    if (!gDYYYVideoLockedPausedByComment || !playerObj) {
+        return;
+    }
+    if (playerObj == gDYYYPausedPlayerObjForComment && !dyyyCommentViewVisible && gDYYYCommentMediaPreviewVisibleCount <= 0) {
+        gDYYYVideoLockedPausedByComment = NO;
+        gDYYYPausedCommentStateDelegate = nil;
+        gDYYYPausedPlayerObjForComment = nil;
+        gDYYYCommentHostTopVC = nil;
+        gDYYYActivePausedCommentVC = nil;
+    }
+}
+
+static UIViewController *DYYYTopVisibleViewControllerIgnoringComment(UIViewController *excludeVC) {
+    UIWindow *win = [DYYYUtils getActiveWindow];
+    UIViewController *cur = win.rootViewController;
+    for (int depth = 0; cur && depth < 16; depth++) {
+        if (cur.presentedViewController && cur.presentedViewController != excludeVC && !cur.presentedViewController.isBeingDismissed) {
+            cur = cur.presentedViewController;
+        } else if ([cur isKindOfClass:[UINavigationController class]]) {
+            UIViewController *top = ((UINavigationController *)cur).topViewController;
+            if (top && top != cur && top != excludeVC) {
+                cur = top;
+            } else {
+                break;
+            }
+        } else if ([cur isKindOfClass:[UITabBarController class]]) {
+            UIViewController *sel = ((UITabBarController *)cur).selectedViewController;
+            if (sel && sel != cur) {
+                cur = sel;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    return cur;
+}
+
+static BOOL DYYYTopVCBlocksCommentVideoResume(UIViewController *commentVC) {
+    if (gDYYYCommentMediaPreviewVisibleCount > 0) {
+        return YES;
+    }
+    if (commentVC && commentVC.presentedViewController && !commentVC.presentedViewController.isBeingDismissed) {
+        return YES;
+    }
+    UIViewController *topVC = DYYYTopVisibleViewControllerIgnoringComment(commentVC);
+    if (!topVC) {
+        return NO;
+    }
+    NSString *topCls = NSStringFromClass([topVC class]) ?: @"";
+    if ([topCls containsString:@"CommentMedia"] ||
+        [topCls containsString:@"PhotoBrowser"] ||
+        [topCls containsString:@"ImagePreview"] ||
+        [topCls containsString:@"PicturePreview"] ||
+        [topCls containsString:@"MediaPreview"] ||
+        [topCls containsString:@"UserHome"] ||
+        [topCls containsString:@"UserProfile"] ||
+        [topCls containsString:@"ProfileViewController"]) {
+        return YES;
+    }
+    UIViewController *hostVC = gDYYYCommentHostTopVC;
+    if (hostVC && topVC != hostVC) {
+        // 如果已 push 到新页面（例如评论区点进用户主页）或弹窗在上方，不恢复后台视频播放
+        return YES;
+    }
+    return NO;
+}
 
 static BOOL DYYYPlayerObjectIsPlaying(id playerObj) {
     if (!playerObj) {
@@ -200,46 +348,10 @@ static BOOL DYYYPlayerObjectIsPlaying(id playerObj) {
     return NO;
 }
 
-static void DYYYPauseVideoForCommentVC(UIViewController *commentVC) {
-    if (!commentVC || !DYYYGetBool(@"DYYYPauseVideoWhenCommentOpen")) {
-        return;
-    }
-    if (gDYYYPausedCommentStateDelegate || gDYYYPausedPlayerObjForComment) {
-        return;
-    }
-
-    // 1. 优先使用抖音 41.7.0 评论容器自带的 videoStateChangeDelegate (AWECommentControlVideoStateProtocol)
-    if ([commentVC respondsToSelector:@selector(videoStateChangeDelegate)]) {
-        id delegate = [commentVC performSelector:@selector(videoStateChangeDelegate)];
-        if (delegate && [delegate respondsToSelector:@selector(pauseVideoIfPlaying)]) {
-            BOOL paused = ((BOOL (*)(id, SEL))objc_msgSend)(delegate, @selector(pauseVideoIfPlaying));
-            if (paused) {
-                gDYYYPausedCommentStateDelegate = delegate;
-                return;
-            }
-        }
-    }
-
-    // 2. 其次使用 commentVC.videoPlayer
-    if ([commentVC respondsToSelector:@selector(videoPlayer)]) {
-        id player = [commentVC performSelector:@selector(videoPlayer)];
-        if (player && DYYYPlayerObjectIsPlaying(player)) {
-            if ([player respondsToSelector:@selector(pauseIfPlaying)]) {
-                ((void (*)(id, SEL))objc_msgSend)(player, @selector(pauseIfPlaying));
-                gDYYYPausedPlayerObjForComment = player;
-                return;
-            } else if ([player respondsToSelector:@selector(pause)]) {
-                ((void (*)(id, SEL))objc_msgSend)(player, @selector(pause));
-                gDYYYPausedPlayerObjForComment = player;
-                return;
-            }
-        }
-    }
-
-    // 3. 兜底扫描窗口内正在播放的视频控制器（评论区展开会压缩视频高度至顶部 ~25%，不做 40% 高度截断）
+static id DYYYFindVisiblePlayingPlayerInWindow(BOOL requirePlaying) {
     UIWindow *win = [DYYYUtils getActiveWindow];
     if (!win || !win.rootViewController) {
-        return;
+        return nil;
     }
     NSArray<UIViewController *> *allVCs = findViewControllersInHierarchy(win.rootViewController);
     Class playCls1 = %c(AWEDPlayerFeedPlayerViewController);
@@ -257,23 +369,85 @@ static void DYYYPauseVideoForCommentVC(UIViewController *commentVC) {
         if (!CGRectIntersectsRect(rect, win.bounds)) {
             continue;
         }
-        if (DYYYPlayerObjectIsPlaying(vc)) {
-            if ([vc respondsToSelector:@selector(pauseIfPlaying)]) {
-                ((void (*)(id, SEL))objc_msgSend)(vc, @selector(pauseIfPlaying));
-            } else if ([vc respondsToSelector:@selector(pause)]) {
-                ((void (*)(id, SEL))objc_msgSend)(vc, @selector(pause));
-            }
-            gDYYYPausedPlayerObjForComment = vc;
-            return;
+        if (!requirePlaying || DYYYPlayerObjectIsPlaying(vc)) {
+            return vc;
         }
+    }
+    return nil;
+}
+
+static void DYYYPauseVideoForCommentVC(UIViewController *commentVC) {
+    if (!commentVC || !DYYYGetBool(@"DYYYPauseVideoWhenCommentOpen")) {
+        return;
+    }
+    gDYYYActivePausedCommentVC = commentVC;
+    if (!gDYYYCommentHostTopVC) {
+        gDYYYCommentHostTopVC = DYYYTopVisibleViewControllerIgnoringComment(commentVC);
+    }
+    if (gDYYYVideoLockedPausedByComment && (gDYYYPausedCommentStateDelegate || gDYYYPausedPlayerObjForComment)) {
+        // 从放大图片或用户主页返回仍展开的评论区时，确保持续保持暂停状态
+        id existingDelegate = gDYYYPausedCommentStateDelegate;
+        id existingPlayer = gDYYYPausedPlayerObjForComment;
+        if (existingDelegate && [existingDelegate respondsToSelector:@selector(pauseVideoIfPlaying)]) {
+            ((BOOL (*)(id, SEL))objc_msgSend)(existingDelegate, @selector(pauseVideoIfPlaying));
+        } else if (existingPlayer && DYYYPlayerObjectIsPlaying(existingPlayer)) {
+            if ([existingPlayer respondsToSelector:@selector(pauseIfPlaying)]) {
+                ((void (*)(id, SEL))objc_msgSend)(existingPlayer, @selector(pauseIfPlaying));
+            } else if ([existingPlayer respondsToSelector:@selector(pause)]) {
+                ((void (*)(id, SEL))objc_msgSend)(existingPlayer, @selector(pause));
+            }
+        }
+        return;
+    }
+
+    // 先捕获当前正在播放的底层播放器控制器实例，用于后续实例级暂停锁（彻底阻断放大图片/进主页返回瞬间的自动续播）
+    id capturedPlayer = nil;
+    if ([commentVC respondsToSelector:@selector(videoPlayer)]) {
+        id p = [commentVC performSelector:@selector(videoPlayer)];
+        if (p) {
+            capturedPlayer = p;
+        }
+    }
+    if (!capturedPlayer) {
+        capturedPlayer = DYYYFindVisiblePlayingPlayerInWindow(YES);
+    }
+
+    // 1. 优先使用抖音 41.7.0 评论容器自带的 videoStateChangeDelegate (AWECommentControlVideoStateProtocol)
+    if ([commentVC respondsToSelector:@selector(videoStateChangeDelegate)]) {
+        id delegate = [commentVC performSelector:@selector(videoStateChangeDelegate)];
+        if (delegate && [delegate respondsToSelector:@selector(pauseVideoIfPlaying)]) {
+            BOOL paused = ((BOOL (*)(id, SEL))objc_msgSend)(delegate, @selector(pauseVideoIfPlaying));
+            if (paused) {
+                gDYYYPausedCommentStateDelegate = delegate;
+                gDYYYPausedPlayerObjForComment = capturedPlayer ?: DYYYFindVisiblePlayingPlayerInWindow(NO);
+                gDYYYVideoLockedPausedByComment = YES;
+                return;
+            }
+        }
+    }
+
+    // 2. 其次使用 capturedPlayer（commentVC.videoPlayer 或窗口内正在播放的播放器 VC）
+    if (capturedPlayer && DYYYPlayerObjectIsPlaying(capturedPlayer)) {
+        if ([capturedPlayer respondsToSelector:@selector(pauseIfPlaying)]) {
+            ((void (*)(id, SEL))objc_msgSend)(capturedPlayer, @selector(pauseIfPlaying));
+        } else if ([capturedPlayer respondsToSelector:@selector(pause)]) {
+            ((void (*)(id, SEL))objc_msgSend)(capturedPlayer, @selector(pause));
+        }
+        gDYYYPausedPlayerObjForComment = capturedPlayer;
+        gDYYYVideoLockedPausedByComment = YES;
+        return;
     }
 }
 
 static void DYYYResumeVideoAfterCommentClosed(void) {
     id delegate = gDYYYPausedCommentStateDelegate;
     id player = gDYYYPausedPlayerObjForComment;
+    // 必须先释放暂停锁，再触发恢复播放
+    gDYYYVideoLockedPausedByComment = NO;
     gDYYYPausedCommentStateDelegate = nil;
     gDYYYPausedPlayerObjForComment = nil;
+    gDYYYCommentHostTopVC = nil;
+    gDYYYActivePausedCommentVC = nil;
 
     if (!DYYYGetBool(@"DYYYPauseVideoWhenCommentOpen")) {
         return;
@@ -6072,6 +6246,53 @@ static void DYYYApplyLeftSideBarVisualMask(UIView *view, BOOL hideVisual) {
     DYYYTriggerLeftStackRelayoutForFastReply((UIView *)self);
 }
 
+- (void)updateUI {
+    %orig;
+    if (!DYYYGetBool(@"DYYYHidePrivateMessages")) {
+        DYYYTriggerLeftStackRelayoutForFastReply((UIView *)self);
+    }
+}
+
+- (void)updateWithConfig:(id)config {
+    %orig(config);
+    if (!DYYYGetBool(@"DYYYHidePrivateMessages")) {
+        DYYYTriggerLeftStackRelayoutForFastReply((UIView *)self);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (((UIView *)self).window && !DYYYGetBool(@"DYYYHidePrivateMessages")) {
+        DYYYTriggerLeftStackRelayoutForFastReply((UIView *)self);
+    }
+}
+
+- (void)setHidden:(BOOL)hidden {
+    %orig(hidden);
+    if (!hidden && !DYYYGetBool(@"DYYYHidePrivateMessages")) {
+        DYYYTriggerLeftStackRelayoutForFastReply((UIView *)self);
+    }
+}
+
+%end
+
+%hook AWEPlayInteractionBottomButtonFastReplyComponent
+
+- (void)showFastReplyView:(id)view {
+    %orig(view);
+    if (!DYYYGetBool(@"DYYYHidePrivateMessages")) {
+        UIView *target = [view isKindOfClass:[UIView class]] ? (UIView *)view : ([self respondsToSelector:@selector(buttonView)] ? self.buttonView : nil);
+        DYYYTriggerLeftStackRelayoutForFastReply(target);
+    }
+}
+
+- (void)updateFastReplyView {
+    %orig;
+    if (!DYYYGetBool(@"DYYYHidePrivateMessages") && [self respondsToSelector:@selector(buttonView)]) {
+        DYYYTriggerLeftStackRelayoutForFastReply(self.buttonView);
+    }
+}
+
 %end
 
 %hook AFDFastReplyView
@@ -6088,6 +6309,195 @@ static void DYYYApplyLeftSideBarVisualMask(UIView *view, BOOL hideVisual) {
 - (void)layoutSubviews {
     %orig;
     DYYYTriggerLeftStackRelayoutForFastReply((UIView *)self);
+}
+
+%end
+
+// 隐藏文案下方推荐应用下载/引流横幅（41.7.0 核验：DiversionBar / 抖音精选 UG 底栏 / 汽水音乐 MeetMusic）
+static void DYYYRemoveRecommendAppDownloadView(id viewObject) {
+    if (![viewObject isKindOfClass:[UIView class]]) {
+        return;
+    }
+    UIView *view = (UIView *)viewObject;
+    view.hidden = YES;
+    view.alpha = 0.0;
+    [view removeFromSuperview];
+}
+
+%hook AWEPlayInteractionDiversionBar
+
+- (void)layoutSubviews {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(self);
+        return;
+    }
+    %orig;
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(self);
+    }
+}
+
+- (void)applyContent:(id)content {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(self);
+        return;
+    }
+    %orig(content);
+}
+
+%end
+
+%hook AWEPlayInteractionNewDiversionBarBottomElement
+
+- (id)activateInfoWithData:(id)data {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        return nil;
+    }
+    return %orig(data);
+}
+
+- (void)setDiversionBarView:(AWEPlayInteractionDiversionBar *)view {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(view);
+        %orig(nil);
+        return;
+    }
+    %orig(view);
+}
+
+- (void)layoutElementView {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        if ([self respondsToSelector:@selector(diversionBarView)]) {
+            DYYYRemoveRecommendAppDownloadView(self.diversionBarView);
+        }
+        return;
+    }
+    %orig;
+}
+
+- (void)applyViewModelToView {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        if ([self respondsToSelector:@selector(diversionBarView)]) {
+            DYYYRemoveRecommendAppDownloadView(self.diversionBarView);
+        }
+        return;
+    }
+    %orig;
+}
+
+- (void)applyViewModelToViewAnimated:(BOOL)animated duration:(double)duration {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        if ([self respondsToSelector:@selector(diversionBarView)]) {
+            DYYYRemoveRecommendAppDownloadView(self.diversionBarView);
+        }
+        return;
+    }
+    %orig(animated, duration);
+}
+
+%end
+
+%hook AWEDouYinSelectUGBottomBarController
+
+- (BOOL)canShowBottomBarForAweme:(id)aweme {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        return NO;
+    }
+    return %orig(aweme);
+}
+
+- (void)updateBottomBarWithAweme:(id)aweme updateTiming:(long long)timing {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        if ([self respondsToSelector:@selector(appGuideView)]) {
+            DYYYRemoveRecommendAppDownloadView(self.appGuideView);
+        }
+        if ([self respondsToSelector:@selector(appGuideContainer)]) {
+            DYYYRemoveRecommendAppDownloadView(self.appGuideContainer);
+        }
+        return;
+    }
+    %orig(aweme, timing);
+}
+
+- (void)bottomBarAddedToContainer:(id)container {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        if ([self respondsToSelector:@selector(appGuideView)]) {
+            DYYYRemoveRecommendAppDownloadView(self.appGuideView);
+        }
+        if ([self respondsToSelector:@selector(appGuideContainer)]) {
+            DYYYRemoveRecommendAppDownloadView(self.appGuideContainer);
+        }
+        return;
+    }
+    %orig(container);
+}
+
+- (void)setAppGuideView:(UIView *)view {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(view);
+        %orig(nil);
+        return;
+    }
+    %orig(view);
+}
+
+- (void)setAppGuideContainer:(UIView *)view {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(view);
+        %orig(nil);
+        return;
+    }
+    %orig(view);
+}
+
+%end
+
+%hook AWEDouYinSelectUGBottomBarContainerView
+
+- (void)layoutSubviews {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(self);
+        return;
+    }
+    %orig;
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(self);
+    }
+}
+
+%end
+
+%hook AWEFeedMeetMusicView
+
+- (void)layoutSubviews {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(self);
+        return;
+    }
+    %orig;
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(self);
+    }
+}
+
+- (void)updateAnchor:(id)anchor {
+    if (DYYYGetBool(@"DYYYHideRecommendAppDownload")) {
+        DYYYRemoveRecommendAppDownloadView(self);
+        return;
+    }
+    %orig(anchor);
 }
 
 %end
@@ -9530,16 +9940,85 @@ static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
 }
 %end
 
+%hook AWECommentMediaFeedViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    gDYYYCommentMediaPreviewVisibleCount++;
+    %orig(animated);
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig(animated);
+    if (gDYYYCommentMediaPreviewVisibleCount > 0) {
+        gDYYYCommentMediaPreviewVisibleCount--;
+    }
+}
+
+%end
+
 %hook AWECommentContainerViewController
+
+- (void)dealloc {
+    if (self == gDYYYActivePausedCommentVC) {
+        gDYYYVideoLockedPausedByComment = NO;
+        gDYYYPausedCommentStateDelegate = nil;
+        gDYYYPausedPlayerObjForComment = nil;
+        gDYYYCommentHostTopVC = nil;
+        gDYYYActivePausedCommentVC = nil;
+    }
+    %orig;
+}
+
+- (void)dismiss {
+    objc_setAssociatedObject(self, &kDYYYCommentReallyDismissingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig;
+}
+
+- (void)dismissWithAnimated:(BOOL)animated {
+    objc_setAssociatedObject(self, &kDYYYCommentReallyDismissingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig(animated);
+}
+
+- (void)dismissWithAnimated:(BOOL)animated completion:(id)completion {
+    objc_setAssociatedObject(self, &kDYYYCommentReallyDismissingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig(animated, completion);
+}
+
+- (void)dismissFromFullScreen {
+    objc_setAssociatedObject(self, &kDYYYCommentReallyDismissingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig;
+}
+
+- (void)dismissWithCloseMethod:(id)method {
+    objc_setAssociatedObject(self, &kDYYYCommentReallyDismissingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig(method);
+}
+
+- (void)dismissVCFromTap {
+    objc_setAssociatedObject(self, &kDYYYCommentReallyDismissingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig;
+}
+
+- (void)dismissVCFrom:(long long)vcfrom {
+    objc_setAssociatedObject(self, &kDYYYCommentReallyDismissingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig(vcfrom);
+}
+
+- (void)dismissVCWithUserInfo:(id)info {
+    objc_setAssociatedObject(self, &kDYYYCommentReallyDismissingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig(info);
+}
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    objc_setAssociatedObject(self, &kDYYYCommentReallyDismissingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dyyyCommentViewVisible = YES;
     DYYYPauseVideoForCommentVC(self);
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    objc_setAssociatedObject(self, &kDYYYCommentReallyDismissingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dyyyCommentViewVisible = YES;
     updateSpeedButtonVisibility();
     updateClearButtonVisibility();
@@ -9566,11 +10045,40 @@ static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
 
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
-    dyyyCommentViewVisible = NO;
-    updateSpeedButtonVisibility();
-    updateClearButtonVisibility();
-    updateAutoPlayButtonVisibility();
-    DYYYResumeVideoAfterCommentClosed();
+    BOOL reallyDismissing = [objc_getAssociatedObject(self, &kDYYYCommentReallyDismissingKey) boolValue] ||
+                            self.isBeingDismissed ||
+                            self.isMovingFromParentViewController ||
+                            !self.parentViewController ||
+                            !self.view.superview;
+    if (reallyDismissing) {
+        dyyyCommentViewVisible = NO;
+        updateSpeedButtonVisibility();
+        updateClearButtonVisibility();
+        updateAutoPlayButtonVisibility();
+    }
+
+    // 延迟 80ms 校验顶层控制器与图片预览计数：覆盖自定义转场异步挂载 AWECommentMediaFeedViewController 或 push 用户主页
+    __weak UIViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *strongSelf = weakSelf;
+        if (strongSelf && !reallyDismissing) {
+            BOOL detachedNow = (strongSelf.isBeingDismissed ||
+                                strongSelf.isMovingFromParentViewController ||
+                                !strongSelf.parentViewController ||
+                                !strongSelf.view.superview);
+            if (!detachedNow) {
+                return;
+            }
+        }
+        if (DYYYTopVCBlocksCommentVideoResume(strongSelf)) {
+            return;
+        }
+        dyyyCommentViewVisible = NO;
+        updateSpeedButtonVisibility();
+        updateClearButtonVisibility();
+        updateAutoPlayButtonVisibility();
+        DYYYResumeVideoAfterCommentClosed();
+    });
 }
 
 - (void)viewDidLayoutSubviews {
@@ -10200,9 +10708,18 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
         return;
     }
 
+    // 41.7.0 适配：无首页底栏的模态视频页（如限时日常 Story25 全屏浏览页）及本身未撑满屏幕的父容器，严禁再扣减首页底栏高度导致文案大幅抬高
+    CGFloat screenHeight = [UIScreen mainScreen].bounds.size.height;
+    CGFloat superviewHeight = self.view.superview.frame.size.height;
+    if (self.view.window && !self.tabBarController) {
+        return;
+    }
+    if (screenHeight > 0.0 && superviewHeight < screenHeight - 20.0) {
+        return;
+    }
+
     CGRect frame = self.view.frame;
     CGFloat screenWidth = [UIScreen mainScreen].bounds.size.width;
-    CGFloat superviewHeight = self.view.superview.frame.size.height;
 
     if (frame.size.width != screenWidth && frame.size.height < superviewHeight) {
         return;
@@ -10353,6 +10870,27 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 
 %hook AWEAwemePlayVideoViewController
 
+- (BOOL)play {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)playOrResumeVideo:(long long)video {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return;
+    }
+    %orig(video);
+}
+
+- (void)playWithAnimation {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return;
+    }
+    %orig;
+}
+
 - (void)setIsAutoPlay:(BOOL)arg0 {
     %orig(arg0);
     if (!DYYYShouldHandleSpeedFeatures()) {
@@ -10377,6 +10915,7 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 }
 
 - (void)prepareForDisplay {
+    DYYYReleaseCommentPauseLockIfRecycled(self);
     %orig;
     if (!DYYYShouldHandleSpeedFeatures()) {
         return;
@@ -10402,6 +10941,27 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 
 %hook AWEDPlayerFeedPlayerViewController
 
+- (BOOL)play {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)playOrResumeVideo:(long long)video {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return;
+    }
+    %orig(video);
+}
+
+- (void)playWithAnimation {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return;
+    }
+    %orig;
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self)) {
@@ -10445,6 +11005,7 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 }
 
 - (void)prepareForDisplay {
+    DYYYReleaseCommentPauseLockIfRecycled(self);
     %orig;
     if (!DYYYShouldHandleSpeedFeatures()) {
         return;
@@ -10469,6 +11030,48 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 
 %hook AWEDPlayerViewController_Merge
 
+- (BOOL)play {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)playOrResumeVideo:(long long)video {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return;
+    }
+    %orig(video);
+}
+
+- (void)playWithAnimation {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return;
+    }
+    %orig;
+}
+
+- (BOOL)feed_play {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)feed_playOrResumeVideo:(long long)video {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return;
+    }
+    %orig(video);
+}
+
+- (void)feed_playWithAnimation {
+    if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
+        return;
+    }
+    %orig;
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self)) {
@@ -10512,6 +11115,7 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 }
 
 - (void)prepareForDisplay {
+    DYYYReleaseCommentPauseLockIfRecycled(self);
     %orig;
     if (!DYYYShouldHandleSpeedFeatures()) {
         return;
@@ -10698,19 +11302,76 @@ static void DYYYApplyLiveTabFullScreenLayout(AWEFeedLiveTabViewController *vc) {
 
 %end
 
-// 41.7.0 适配：顶部「直播」页内的 AWEFeedTableViewController 首次加载时按 screenH - 83pt 计算行高，
-// 导致全屏后第 2 条直播间顶部 83pt 从底栏后方露出；直接将其行高与底距对齐全屏高度
+static BOOL DYYYIsPortraitScreenAndView(UIViewController *vc) {
+    CGSize screenSize = [UIScreen mainScreen].bounds.size;
+    if (screenSize.height <= screenSize.width) {
+        return NO;
+    }
+    if (vc && vc.isViewLoaded && vc.view) {
+        CGSize viewSize = vc.view.bounds.size;
+        if (viewSize.width > 0.0 && viewSize.height > 0.0 && viewSize.width > viewSize.height) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static void DYYYRestoreFullScreenFeedTableIfNeeded(AWEFeedTableViewController *feedVC) {
+    if (!feedVC || !DYYYGetBool(@"DYYYEnableFullScreen") || DYYYIsInDetailVideoPage(feedVC)) {
+        return;
+    }
+    if (!DYYYIsPortraitScreenAndView(feedVC)) {
+        return;
+    }
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    if (screenH <= 0.0 || ![feedVC respondsToSelector:@selector(tableView)]) {
+        return;
+    }
+    UITableView *tv = feedVC.tableView;
+    if (![tv isKindOfClass:[UITableView class]] || !tv.window) {
+        return;
+    }
+    BOOL frameChanged = NO;
+    if (fabs(tv.frame.origin.y) <= 1.0 && tv.frame.size.height > 0.0 && tv.frame.size.height < screenH - 0.5 && tv.frame.size.height >= screenH - 160.0) {
+        CGRect f = tv.frame;
+        f.size.height = screenH;
+        tv.frame = f;
+        frameChanged = YES;
+    }
+    BOOL cellHeightShort = NO;
+    NSIndexPath *topIndex = nil;
+    for (UITableViewCell *cell in tv.visibleCells) {
+        if (cell.frame.size.height > 0.0 && cell.frame.size.height < screenH - 1.0 && cell.frame.size.height >= screenH - 160.0) {
+            cellHeightShort = YES;
+            topIndex = [tv indexPathForCell:cell];
+            break;
+        }
+    }
+    if (frameChanged || cellHeightShort) {
+        [tv beginUpdates];
+        [tv endUpdates];
+        if (topIndex) {
+            CGFloat targetY = topIndex.row * screenH;
+            if (fabs(tv.contentOffset.y - targetY) > 1.0 && targetY >= 0.0) {
+                [tv setContentOffset:CGPointMake(tv.contentOffset.x, targetY) animated:NO];
+            }
+        }
+    }
+}
+
+// 41.7.0 适配：首页全屏下统一修正非详情 AWEFeedTableViewController 的竖屏行高与底距，
+// 同时解决：1）顶部「直播」页首次加载露出下一条直播间；2）横屏直播间返回竖屏刷视频错位
 %hook AWEFeedTableViewController
 
 - (double)tableViewBottomInsetForAllPlatform {
-    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsInHomeLiveTab(self)) {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsPortraitScreenAndView(self)) {
         return 0.0;
     }
     return %orig;
 }
 
 - (double)cellHeight {
-    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsInHomeLiveTab(self)) {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsPortraitScreenAndView(self)) {
         CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
         if (screenH > 0.0) {
             return screenH;
@@ -10720,7 +11381,7 @@ static void DYYYApplyLiveTabFullScreenLayout(AWEFeedLiveTabViewController *vc) {
 }
 
 - (double)tableView:(id)tableView heightForRowAtIndexPath:(id)indexPath {
-    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsInHomeLiveTab(self)) {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsPortraitScreenAndView(self)) {
         CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
         if (screenH > 0.0) {
             return screenH;
@@ -10730,13 +11391,49 @@ static void DYYYApplyLiveTabFullScreenLayout(AWEFeedLiveTabViewController *vc) {
 }
 
 - (double)smartSlidePageSnapCellHeightForIndex:(long long)index {
-    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsInHomeLiveTab(self)) {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsPortraitScreenAndView(self)) {
         CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
         if (screenH > 0.0) {
             return screenH;
         }
     }
     return %orig;
+}
+
+- (void)applyTableViewLayoutForAllPlatform {
+    %orig;
+    DYYYRestoreFullScreenFeedTableIfNeeded(self);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DYYYRestoreFullScreenFeedTableIfNeeded(self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DYYYRestoreFullScreenFeedTableIfNeeded(self);
+    __weak AWEFeedTableViewController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DYYYRestoreFullScreenFeedTableIfNeeded(weakSelf);
+    });
+}
+
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    %orig(size, coordinator);
+    if (size.height > size.width && DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self)) {
+        __weak AWEFeedTableViewController *weakSelf = self;
+        if (coordinator) {
+            [coordinator animateAlongsideTransition:nil
+                                         completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                DYYYRestoreFullScreenFeedTableIfNeeded(weakSelf);
+            }];
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                DYYYRestoreFullScreenFeedTableIfNeeded(weakSelf);
+            });
+        }
+    }
 }
 
 %end
@@ -10763,11 +11460,14 @@ static void DYYYApplyLiveTabFullScreenLayout(AWEFeedLiveTabViewController *vc) {
 
 - (void)setFrame:(CGRect)frame {
     if (DYYYGetBool(@"DYYYEnableFullScreen")) {
-        UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:self];
-        if (vc && !DYYYIsInDetailVideoPage(vc) && DYYYIsInHomeLiveTab(vc)) {
-            CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
-            if (screenH > 0.0 && fabs(frame.origin.y) <= 1.0 && frame.size.height > 0.0 && frame.size.height < screenH - 0.5 && frame.size.height >= screenH - 160.0) {
-                frame.size.height = screenH;
+        CGSize screenSize = [UIScreen mainScreen].bounds.size;
+        if (screenSize.height > screenSize.width) {
+            UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:self];
+            if (vc && !DYYYIsInDetailVideoPage(vc)) {
+                CGFloat screenH = screenSize.height;
+                if (fabs(frame.origin.y) <= 1.0 && frame.size.height > 0.0 && frame.size.height < screenH - 0.5 && frame.size.height >= screenH - 160.0) {
+                    frame.size.height = screenH;
+                }
             }
         }
     }
@@ -10783,12 +11483,13 @@ static void DYYYApplyLiveTabFullScreenLayout(AWEFeedLiveTabViewController *vc) {
     }
 
     if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        CGSize screenSize = [UIScreen mainScreen].bounds.size;
+        if (screenSize.height <= screenSize.width) {
+            return;
+        }
         CGFloat targetH = self.superview ? self.superview.frame.size.height : 0.0;
-        if (DYYYIsInHomeLiveTab(vc)) {
-            CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
-            if (screenH > targetH) {
-                targetH = screenH;
-            }
+        if (screenSize.height > targetH && targetH >= screenSize.height - 160.0) {
+            targetH = screenSize.height;
         }
         if (targetH > 0.0 && fabs(self.frame.size.height - targetH) > 0.5) {
             CGRect frame = self.frame;
@@ -11361,11 +12062,16 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 
         NSString *label = self.accessibilityLabel ?: @"";
 
-        // 排除底部通栏栈（如「合集 · xxx」、相关搜索、底栏热点条），避免被误判为左侧文案栈并被缩放裁切/错位
+        // 排除底部通栏栈（如「合集 · xxx」、相关搜索、底栏热点条）以及顶部信息栈（如限时日常顶栏头像/昵称/音乐条），
+        // 避免被误判为右侧栏或左侧文案栈而错误缩放/右移
         CGFloat superW = self.superview ? self.superview.bounds.size.width : 0.0;
+        CGFloat superH = self.superview ? self.superview.bounds.size.height : 0.0;
         BOOL isBottomStack = ([label isEqualToString:@"bottom"] ||
                               (superW > 0.0 && self.bounds.size.width >= superW * 0.85));
-        if (isBottomStack) {
+        BOOL isTopStack = ([label isEqualToString:@"top"] ||
+                           [label rangeOfString:@"top" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                           (superH > 0.0 && self.center.y < superH * 0.35));
+        if (isBottomStack || isTopStack) {
             if (!CGAffineTransformIsIdentity(self.transform)) {
                 self.transform = CGAffineTransformIdentity;
             }
@@ -11375,10 +12081,11 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
         BOOL hasAnchor = [DYYYUtils containsSubviewOfClass:NSClassFromString(@"AWEFeedAnchorContainerView") inContainer:self];
         BOOL hasAvatar = [DYYYUtils containsSubviewOfClass:NSClassFromString(@"AWEPlayInteractionUserAvatarView") inContainer:self];
 
-        BOOL isRightStack = ([label isEqualToString:@"right"] || hasAvatar);
+        BOOL onRightHalf = (superW <= 0.0 || self.center.x > superW * 0.50);
+        BOOL isRightStack = ([label isEqualToString:@"right"] || (hasAvatar && onRightHalf));
         BOOL isLeftStack = NO;
         NSArray *subviews = [self.subviews copy];
-        if (!isRightStack) {
+        if (!isRightStack && onRightHalf) {
             for (NSInteger i = (NSInteger)subviews.count - 1; i >= 0; i--) {
                 UIView *sub = subviews[i];
                 if ([sub respondsToSelector:@selector(elementClassName)]) {
@@ -11461,17 +12168,29 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
                 scale = 1.0;
             }
 
-            // 修复日常视频（限时日常）快捷表情回复栏与昵称/文案重叠
+            // 修复日常视频（限时日常）快捷表情回复栏与昵称/文案重叠（兼顾昵称/文案下移距离、底栏高度及全屏/非全屏模式）
             if (viewController.isViewLoaded && viewController.view && self.superview) {
                 CGRect replyRect = DYYYFindVisibleFastReplyRectInContainer(viewController.view);
                 if (!CGRectIsNull(replyRect)) {
                     CGPoint baseCenterInVC = [self.superview convertPoint:self.center toView:viewController.view];
                     CGFloat scaledH = h * scale;
-                    CGFloat scaledMaxY = baseCenterInVC.y + scaledH * 0.5 + ty;
-                    CGFloat scaledMinY = baseCenterInVC.y - scaledH * 0.5 + ty;
-                    if (scaledMaxY > CGRectGetMinY(replyRect) - 6.0 && scaledMinY < CGRectGetMaxY(replyRect)) {
-                        CGFloat lift = scaledMaxY - CGRectGetMinY(replyRect) + 8.0;
-                        if (lift > 0.0 && lift < 180.0) {
+                    CGFloat childExtraDown = MAX(0.0, MAX(DYYYGetFloat(@"DYYYNicknameVerticalOffset"), DYYYGetFloat(@"DYYYDescriptionVerticalOffset"))) * scale;
+                    CGFloat visualMaxY = baseCenterInVC.y + scaledH * 0.5 + ty + childExtraDown;
+                    CGFloat visualMinY = baseCenterInVC.y - scaledH * 0.5 + ty;
+                    // 同时检查子视图在未叠加外层 lift 时的实际下沿，覆盖任意局部下移 transform
+                    for (UIView *sub in subviews) {
+                        if (sub.hidden || sub.alpha <= 0.05 || sub.bounds.size.height <= 0.5) {
+                            continue;
+                        }
+                        CGFloat subLocalMaxY = CGRectGetMaxY(sub.frame);
+                        CGFloat subMappedY = baseCenterInVC.y + (subLocalMaxY - h * 0.5) * scale + ty;
+                        if (subMappedY > visualMaxY) {
+                            visualMaxY = subMappedY;
+                        }
+                    }
+                    if (visualMaxY > CGRectGetMinY(replyRect) - 6.0 && visualMinY < CGRectGetMaxY(replyRect)) {
+                        CGFloat lift = visualMaxY - CGRectGetMinY(replyRect) + 8.0;
+                        if (lift > 0.0 && lift < 220.0) {
                             ty -= lift;
                         }
                     }
@@ -11723,10 +12442,7 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 }
 
 - (void)setCenter:(CGPoint)center {
-    UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:self];
-    if ([vc isKindOfClass:NSClassFromString(@"AWEFeedPlayControlImpl.PureModePageCellViewController")] && DYYYGetBool(@"DYYYEnableFullScreen")) {
-        center.y -= gCurrentTabBarHeight;
-    }
+    // 41.7.0 适配：个人主页/视频放大（PureModePageCellViewController）无首页底栏，不再额外减去底栏高度避免进度条异常抬升
     %orig(center);
 }
 

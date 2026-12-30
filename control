@@ -1,7 +1,7 @@
 Package: com.huami.dyyy
-Name: DYYY_Re.3.0.0-3
-Version: 3.0.0-3
-Description: DYYY_Re 3.0.0-3（适配抖音 41.7.0）。仅供学习交流，请在 24 小时内自觉删除。
+Name: DYYY_Re.3.0.0-4
+Version: 3.0.0-4
+Description: DYYY_Re 3.0.0-4（适配抖音 41.7.0）。仅供学习交流，请在 24 小时内自觉删除。
 Homepage: https://github.com/huami1314/DYYY
 Section: Tweaks
 Depends: firmware (>= 14.0), mobilesubstrate

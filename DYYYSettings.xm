@@ -2088,6 +2088,14 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
               @"imageName" : @"ic_eyeslash_outlined_16"
           },
           @{
+              @"identifier" : @"DYYYHideRecommendAppDownload",
+              @"title" : @"隐藏推荐应用下载",
+              @"subTitle" : @"隐藏视频文案下方的推荐应用下载/引流横幅（如汽水音乐、抖音精选等）",
+              @"detail" : @"",
+              @"cellType" : @37,
+              @"imageName" : @"ic_eyeslash_outlined_16"
+          },
+          @{
               @"identifier" : @"DYYYHideEntry",
               @"title" : @"隐藏全屏观看",
               @"subTitle" : @"隐藏横屏视频下方的「全屏观看」按钮，原始位置仍可点击",
