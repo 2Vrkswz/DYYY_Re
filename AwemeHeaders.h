@@ -360,6 +360,28 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 - (void)setHideTimer:(id)timer;
 @end
 
+@interface AWEFeedLiveMultiTabPreviewStreamViewController : UIViewController
+@property(retain, nonatomic) UIScrollView *multiTabSlidingView;
+@end
+
+@interface AWEFeedLiveTabViewController : UIViewController
+@property(retain, nonatomic) UIView *portalContainerView;
+@property(retain, nonatomic) AWEFeedLiveMultiTabPreviewStreamViewController *multiTabPreViewVC;
+@property(retain, nonatomic) UIView *multiTabBackgroundView;
+- (void)loadMultiTab;
+- (void)layoutMultiTab;
+- (double)containerSafeBottomPadding;
+- (double)containerBottomPadding;
+@end
+
+@interface AWELiveTabPreStreamViewController : UIViewController
+@property(retain, nonatomic) UIViewController *feedTableViewController;
+@end
+
+@interface AWELiveNewPreStreamViewController : UIViewController
+@property(retain, nonatomic) UIView *streamView;
+@end
+
 @interface AWEPlayInteractionViewController : UIViewController
 @property(nonatomic, strong) UIView *view;
 @property(nonatomic, strong) AWEAwemeModel *model;
@@ -532,6 +554,10 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @end
 
 @interface AWEFeedTableViewController : UIViewController
+- (double)tableView:(id)view heightForRowAtIndexPath:(id)path;
+- (double)cellHeight;
+- (double)tableViewBottomInsetForAllPlatform;
+- (double)smartSlidePageSnapCellHeightForIndex:(long long)index;
 @end
 
 @interface AWEFeedTableView : UIView
@@ -605,9 +631,6 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @interface AWEStoryContainerCollectionView : UIView
 @end
 
-@interface AWELiveNewPreStreamViewController : UIViewController
-@end
-
 @interface AWELivePreStreamAlertElementServiceImp : NSObject
 - (BOOL)showElement:(id)element;
 @end
@@ -628,6 +651,11 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 
 @interface AWERLVirtualLabel : AWERLVirtualView
 - (void)setText:(NSString *)text;
+- (CGSize)layoutThatFits:(CGSize)fits;
+@end
+
+@interface AWECommentPanelListSwiftImpl_CommentCellTimeComponent : NSObject
+- (id)buildVirtualView:(id)view;
 @end
 
 @interface AWECommentPanelListSwiftImpl_CommentBaseFooterView : UIView

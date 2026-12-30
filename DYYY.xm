@@ -945,14 +945,52 @@ static BOOL DYYYShouldHandleSpeedFeatures(void) {
 
 %end
 
-// 评论具体时间
+// 评论具体时间：仅在评论区作用域内生效，且直接输出格式化时间，杜绝作品文案/日常昵称等非评论页面泄漏 10 位裸时间戳
+static _Thread_local NSInteger tDYYYInCommentTimeScope = 0;
+
+static NSString *DYYYFormatExactTimestamp(double timestamp) {
+    double seconds = (timestamp > 100000000000.0) ? (timestamp / 1000.0) : timestamp;
+    if (seconds <= 0.0) {
+        return nil;
+    }
+    NSMutableDictionary *threadDict = [[NSThread currentThread] threadDictionary];
+    NSDateFormatter *formatter = threadDict[@"DYYYExactTimeFormatter"];
+    if (!formatter) {
+        formatter = [[NSDateFormatter alloc] init];
+        [formatter setDateFormat:@"yyyy-MM-dd HH:mm:ss"];
+        threadDict[@"DYYYExactTimeFormatter"] = formatter;
+    }
+    return [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:seconds]];
+}
+
 %hook AWEDateTimeFormatter
 
 + (id)formattedDateForTimestamp:(double)timestamp {
-    if (!DYYYGetBool(@"DYYYCommentExactTime")) return %orig(timestamp);
-    return [NSString stringWithFormat:@"%.0f ", timestamp];
+    if (!DYYYGetBool(@"DYYYCommentExactTime")) {
+        return %orig(timestamp);
+    }
+    if (tDYYYInCommentTimeScope > 0 || dyyyCommentViewVisible) {
+        NSString *formatted = DYYYFormatExactTimestamp(timestamp);
+        if (formatted.length > 0) {
+            return formatted;
+        }
+    }
+    return %orig(timestamp);
 }
 
+%end
+
+%group DYYYCommentTimeComponentGroup
+%hook AWECommentPanelListSwiftImpl_CommentCellTimeComponent
+
+- (id)buildVirtualView:(id)view {
+    tDYYYInCommentTimeScope++;
+    id result = %orig(view);
+    tDYYYInCommentTimeScope--;
+    return result;
+}
+
+%end
 %end
 
 static BOOL DYYYIsViewInsideCommentPanel(UIView *view) {
@@ -1002,6 +1040,19 @@ static void DYYYClearCommentVirtualRenderedViewIfNeeded(id virtualSelf, id rende
 %end
 
 %hook AWERLVirtualLabel
+
+- (CGSize)layoutThatFits:(CGSize)fits {
+    const char *clsName = class_getName([self class]);
+    BOOL isCommentTime = (clsName && (strstr(clsName, "Comment") != NULL || strstr(clsName, "Time") != NULL));
+    if (isCommentTime) {
+        tDYYYInCommentTimeScope++;
+    }
+    CGSize res = %orig(fits);
+    if (isCommentTime) {
+        tDYYYInCommentTimeScope--;
+    }
+    return res;
+}
 
 - (void)updateAttributesForRenderedView:(id)view {
     %orig(view);
@@ -2291,6 +2342,81 @@ static BOOL DYYYIsUserUnfollowed(AWEUserModel *user) {
 
 %end
 
+static CGFloat DYYYGetCustomCommentCornerRadius(BOOL *hasCustom) {
+    id rawObj = [[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYCommentCornerRadius"];
+    NSString *rawStr = nil;
+    if ([rawObj isKindOfClass:[NSString class]]) {
+        rawStr = [(NSString *)rawObj stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    } else if ([rawObj isKindOfClass:[NSNumber class]]) {
+        rawStr = [(NSNumber *)rawObj stringValue];
+    }
+    if (rawStr.length == 0) {
+        if (hasCustom) {
+            *hasCustom = NO;
+        }
+        return -1.0;
+    }
+    double val = 0.0;
+    NSScanner *scanner = [NSScanner scannerWithString:rawStr];
+    if (![scanner scanDouble:&val] || !scanner.isAtEnd) {
+        if (hasCustom) {
+            *hasCustom = NO;
+        }
+        return -1.0;
+    }
+    if (val < 0.0) {
+        val = 0.0;
+    } else if (val > 60.0) {
+        val = 60.0;
+    }
+    if (hasCustom) {
+        *hasCustom = YES;
+    }
+    return (CGFloat)val;
+}
+
+static void DYYYApplyTopCornerRadiusToLayerView(UIView *view, CGFloat radius) {
+    if (!view) {
+        return;
+    }
+    if (view.layer.mask) {
+        view.layer.mask = nil;
+    }
+    view.layer.cornerRadius = radius;
+    view.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    view.layer.masksToBounds = YES;
+    view.clipsToBounds = YES;
+}
+
+static void DYYYApplyCommentTopCornerRadiusIfNeeded(UIView *panelView) {
+    if (!panelView || panelView.bounds.size.width <= 0.0) {
+        return;
+    }
+    BOOL hasCustom = NO;
+    CGFloat radius = DYYYGetCustomCommentCornerRadius(&hasCustom);
+    if (!hasCustom) {
+        return;
+    }
+    DYYYApplyTopCornerRadiusToLayerView(panelView, radius);
+    // 同步处理全宽顶对齐子层（含毛玻璃层 tag==999 及抖音自带顶部圆角/mask 容器），避免内外圆角不一致露边
+    CGFloat panelWidth = panelView.bounds.size.width;
+    for (UIView *sub in panelView.subviews) {
+        BOOL isBlur = ([sub isKindOfClass:[UIVisualEffectView class]] && sub.tag == 999);
+        BOOL isTopFullWidth = (sub.bounds.size.width >= panelWidth - 4.0 && fabs(sub.frame.origin.y) <= 2.0);
+        if (isBlur || (isTopFullWidth && (sub.layer.mask != nil || sub.layer.cornerRadius > 0.0))) {
+            DYYYApplyTopCornerRadiusToLayerView(sub, radius);
+        }
+        if (isTopFullWidth) {
+            for (UIView *child in sub.subviews) {
+                BOOL childTopFull = (child.bounds.size.width >= panelWidth - 4.0 && fabs(child.frame.origin.y) <= 2.0);
+                if (childTopFull && (child.layer.mask != nil || child.layer.cornerRadius > 0.0)) {
+                    DYYYApplyTopCornerRadiusToLayerView(child, radius);
+                }
+            }
+        }
+    }
+}
+
 %hook AWEBaseListViewController
 - (void)viewDidLayoutSubviews {
     %orig;
@@ -2299,10 +2425,6 @@ static BOOL DYYYIsUserUnfollowed(AWEUserModel *user) {
 
 %new
 - (void)applyBlurEffectIfNeeded {
-    if (!DYYYGetBool(@"DYYYEnableCommentBlur")) {
-        return;
-    }
-
     NSString *clsName = NSStringFromClass([self class]) ?: @"";
     BOOL isInnerContainer = [self isKindOfClass:NSClassFromString(@"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController")] ||
                             [clsName containsString:@"CommentContainerInnerViewController"];
@@ -2311,19 +2433,26 @@ static BOOL DYYYIsUserUnfollowed(AWEUserModel *user) {
                             [clsName containsString:@"CommentVCHeaderContainerViewController"] ||
                             [clsName containsString:@"CommentInteractionContainerViewController"];
 
-    if (isInnerContainer) {
-        // 动态获取用户设置的透明度
-        float userTransparency = [[[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYCommentBlurTransparent"] floatValue];
-        if (userTransparency <= 0 || userTransparency > 1) {
-            userTransparency = 0.85f;
-        }
+    if (DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        if (isInnerContainer) {
+            // 动态获取用户设置的透明度
+            float userTransparency = [[[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYCommentBlurTransparent"] floatValue];
+            if (userTransparency <= 0 || userTransparency > 1) {
+                userTransparency = 0.85f;
+            }
 
-        // 41.7.0 适配：先清掉上层列表/容器实心背景，再在底层挂载毛玻璃
-        [DYYYUtils clearCommentPanelBackgroundsInView:self.view blurViewTag:999];
-        [DYYYUtils applyBlurEffectToView:self.view transparency:userTransparency blurViewTag:999];
-    } else if (isCommentSubList) {
-        // 子评论列表/头部容器背景置透明，让父容器毛玻璃透出
-        [DYYYUtils clearCommentPanelBackgroundsInView:self.view blurViewTag:999];
+            // 41.7.0 适配：先清掉上层列表/容器实心背景，再在底层挂载毛玻璃
+            [DYYYUtils clearCommentPanelBackgroundsInView:self.view blurViewTag:999];
+            [DYYYUtils applyBlurEffectToView:self.view transparency:userTransparency blurViewTag:999];
+        } else if (isCommentSubList) {
+            // 子评论列表/头部容器背景置透明，让父容器毛玻璃透出
+            [DYYYUtils clearCommentPanelBackgroundsInView:self.view blurViewTag:999];
+        }
+    }
+
+    // 评论区上半圆角自定义（无论是否开启毛玻璃均生效）
+    if (isInnerContainer && self.isViewLoaded && self.view) {
+        DYYYApplyCommentTopCornerRadiusIfNeeded(self.view);
     }
 }
 %end
@@ -9405,6 +9534,7 @@ static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    dyyyCommentViewVisible = YES;
     DYYYPauseVideoForCommentVC(self);
 }
 
@@ -9446,8 +9576,21 @@ static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
 - (void)viewDidLayoutSubviews {
     %orig;
 
-    if (!DYYYGetBool(@"DYYYEnableCommentBlur"))
+    Class innerVCClass = NSClassFromString(@"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController");
+
+    if (!DYYYGetBool(@"DYYYEnableCommentBlur")) {
+        // 未开启毛玻璃时仍支持评论区上半圆角自定义
+        for (UIViewController *child in self.childViewControllers) {
+            if (innerVCClass && [child isKindOfClass:innerVCClass] && child.isViewLoaded && child.view) {
+                DYYYApplyCommentTopCornerRadiusIfNeeded(child.view);
+                if (child.view.superview && child.view.superview != self.view &&
+                    fabs(child.view.superview.bounds.size.width - child.view.bounds.size.width) <= 4.0) {
+                    DYYYApplyCommentTopCornerRadiusIfNeeded(child.view.superview);
+                }
+            }
+        }
         return;
+    }
 
     float userTransparency = [[[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYCommentBlurTransparent"] floatValue];
     if (userTransparency <= 0 || userTransparency > 1) {
@@ -9456,11 +9599,15 @@ static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
 
     // 41.7.0 适配：同步清理外层容器及子评论列表背景，并将毛玻璃应用到内层主面板
     self.view.backgroundColor = [UIColor clearColor];
-    Class innerVCClass = NSClassFromString(@"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController");
     for (UIViewController *child in self.childViewControllers) {
         if (innerVCClass && [child isKindOfClass:innerVCClass] && child.view) {
             [DYYYUtils clearCommentPanelBackgroundsInView:child.view blurViewTag:999];
             [DYYYUtils applyBlurEffectToView:child.view transparency:userTransparency blurViewTag:999];
+            DYYYApplyCommentTopCornerRadiusIfNeeded(child.view);
+            if (child.view.superview && child.view.superview != self.view &&
+                fabs(child.view.superview.bounds.size.width - child.view.bounds.size.width) <= 4.0) {
+                DYYYApplyCommentTopCornerRadiusIfNeeded(child.view.superview);
+            }
         } else if (child.view) {
             [DYYYUtils clearCommentPanelBackgroundsInView:child.view blurViewTag:999];
         }
@@ -10084,6 +10231,14 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
     if (fabs(frame.size.height - self.view.frame.size.height) > 0.5) {
         self.view.frame = frame;
     }
+    // 同步刷新横屏视频「全屏观看」按钮纵向补偿，避免首页全屏后按钮上移遮挡画面
+    Class landscapeEntryCls = %c(AWELandscapeFeedEntryView);
+    if (landscapeEntryCls) {
+        UIView *entry = [DYYYUtils findSubviewOfClass:landscapeEntryCls inContainer:self.view];
+        if (entry) {
+            [entry setNeedsLayout];
+        }
+    }
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -10379,7 +10534,246 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 
 %end
 
+static BOOL DYYYIsInHomeLiveTab(UIViewController *vc) {
+    if (!vc) {
+        return NO;
+    }
+    Class liveTabCls = %c(AWEFeedLiveTabViewController);
+    Class livePreStreamCls = %c(AWELiveTabPreStreamViewController);
+    Class liveMultiTabCls = %c(AWEFeedLiveMultiTabPreviewStreamViewController);
+    UIViewController *cur = vc;
+    for (int depth = 0; cur && depth < 12; depth++) {
+        if ((liveTabCls && [cur isKindOfClass:liveTabCls]) ||
+            (livePreStreamCls && [cur isKindOfClass:livePreStreamCls]) ||
+            (liveMultiTabCls && [cur isKindOfClass:liveMultiTabCls])) {
+            return YES;
+        }
+        cur = cur.parentViewController;
+    }
+    return NO;
+}
+
+static void DYYYStretchFullScreenChildViewIfNeeded(UIView *view, CGFloat targetHeight) {
+    if (!view || targetHeight <= 0.0) {
+        return;
+    }
+    CGRect f = view.frame;
+    if (fabs(f.origin.y) <= 1.0 && f.size.height > 0.0 && f.size.height < targetHeight - 0.5 && f.size.height >= targetHeight - 160.0) {
+        f.size.height = targetHeight;
+        view.frame = f;
+    }
+}
+
+static void DYYYApplyLiveTabFullScreenLayout(AWEFeedLiveTabViewController *vc) {
+    if (!vc || !DYYYGetBool(@"DYYYEnableFullScreen") || !vc.isViewLoaded || !vc.view) {
+        return;
+    }
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    if (screenH <= 0.0) {
+        return;
+    }
+    // 防止进入顶部直播页瞬间底部透出上一标签页视频画面，同时向上修正外层被截短 83pt 的容器
+    vc.view.backgroundColor = [UIColor blackColor];
+    UIView *sup = vc.view.superview;
+    if (sup && fabs(sup.frame.origin.y) <= 1.0) {
+        DYYYStretchFullScreenChildViewIfNeeded(sup, screenH);
+    }
+    DYYYStretchFullScreenChildViewIfNeeded(vc.view, screenH);
+
+    CGFloat targetH = vc.view.bounds.size.height;
+    if (targetH >= screenH - 1.0) {
+        if ([vc respondsToSelector:@selector(multiTabBackgroundView)] && vc.multiTabBackgroundView) {
+            DYYYStretchFullScreenChildViewIfNeeded(vc.multiTabBackgroundView, targetH);
+        }
+        if ([vc respondsToSelector:@selector(portalContainerView)] && vc.portalContainerView) {
+            DYYYStretchFullScreenChildViewIfNeeded(vc.portalContainerView, targetH);
+        }
+        if ([vc respondsToSelector:@selector(multiTabPreViewVC)] && vc.multiTabPreViewVC && vc.multiTabPreViewVC.isViewLoaded) {
+            DYYYStretchFullScreenChildViewIfNeeded(vc.multiTabPreViewVC.view, targetH);
+        }
+    }
+}
+
+%hook AWEFeedLiveTabViewController
+
+- (double)containerBottomPadding {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return 0.0;
+    }
+    return %orig;
+}
+
+- (double)containerSafeBottomPadding {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        return 0.0;
+    }
+    return %orig;
+}
+
+- (void)viewDidLoad {
+    %orig;
+    DYYYApplyLiveTabFullScreenLayout(self);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DYYYApplyLiveTabFullScreenLayout(self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DYYYApplyLiveTabFullScreenLayout(self);
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DYYYApplyLiveTabFullScreenLayout(self);
+}
+
+- (void)loadMultiTab {
+    %orig;
+    DYYYApplyLiveTabFullScreenLayout(self);
+}
+
+- (void)layoutMultiTab {
+    %orig;
+    DYYYApplyLiveTabFullScreenLayout(self);
+}
+
+%end
+
+%hook AWEFeedLiveMultiTabPreviewStreamViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    if (!DYYYGetBool(@"DYYYEnableFullScreen") || !self.isViewLoaded || !self.view) {
+        return;
+    }
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    DYYYStretchFullScreenChildViewIfNeeded(self.view, screenH);
+    if ([self respondsToSelector:@selector(multiTabSlidingView)] && self.multiTabSlidingView) {
+        DYYYStretchFullScreenChildViewIfNeeded(self.multiTabSlidingView, self.view.bounds.size.height);
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (!DYYYGetBool(@"DYYYEnableFullScreen") || !self.isViewLoaded || !self.view) {
+        return;
+    }
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    DYYYStretchFullScreenChildViewIfNeeded(self.view, screenH);
+    if ([self respondsToSelector:@selector(multiTabSlidingView)] && self.multiTabSlidingView) {
+        DYYYStretchFullScreenChildViewIfNeeded(self.multiTabSlidingView, self.view.bounds.size.height);
+    }
+}
+
+%end
+
+%hook AWELiveTabPreStreamViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    if (!DYYYGetBool(@"DYYYEnableFullScreen") || !self.isViewLoaded || !self.view) {
+        return;
+    }
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    DYYYStretchFullScreenChildViewIfNeeded(self.view, screenH);
+    if ([self respondsToSelector:@selector(feedTableViewController)] && self.feedTableViewController && self.feedTableViewController.isViewLoaded) {
+        DYYYStretchFullScreenChildViewIfNeeded(self.feedTableViewController.view, self.view.bounds.size.height);
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (!DYYYGetBool(@"DYYYEnableFullScreen") || !self.isViewLoaded || !self.view) {
+        return;
+    }
+    CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+    DYYYStretchFullScreenChildViewIfNeeded(self.view, screenH);
+    if ([self respondsToSelector:@selector(feedTableViewController)] && self.feedTableViewController && self.feedTableViewController.isViewLoaded) {
+        DYYYStretchFullScreenChildViewIfNeeded(self.feedTableViewController.view, self.view.bounds.size.height);
+    }
+}
+
+%end
+
+// 41.7.0 适配：顶部「直播」页内的 AWEFeedTableViewController 首次加载时按 screenH - 83pt 计算行高，
+// 导致全屏后第 2 条直播间顶部 83pt 从底栏后方露出；直接将其行高与底距对齐全屏高度
+%hook AWEFeedTableViewController
+
+- (double)tableViewBottomInsetForAllPlatform {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsInHomeLiveTab(self)) {
+        return 0.0;
+    }
+    return %orig;
+}
+
+- (double)cellHeight {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsInHomeLiveTab(self)) {
+        CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+        if (screenH > 0.0) {
+            return screenH;
+        }
+    }
+    return %orig;
+}
+
+- (double)tableView:(id)tableView heightForRowAtIndexPath:(id)indexPath {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsInHomeLiveTab(self)) {
+        CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+        if (screenH > 0.0) {
+            return screenH;
+        }
+    }
+    return %orig;
+}
+
+- (double)smartSlidePageSnapCellHeightForIndex:(long long)index {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && DYYYIsInHomeLiveTab(self)) {
+        CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+        if (screenH > 0.0) {
+            return screenH;
+        }
+    }
+    return %orig;
+}
+
+%end
+
+%hook AWELiveNewPreStreamViewController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (!DYYYGetBool(@"DYYYEnableFullScreen") || !self.isViewLoaded || !self.view) {
+        return;
+    }
+    if (!DYYYIsInDetailVideoPage(self) && DYYYIsInHomeLiveTab(self)) {
+        CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+        DYYYStretchFullScreenChildViewIfNeeded(self.view, screenH);
+        if ([self respondsToSelector:@selector(streamView)] && self.streamView) {
+            DYYYStretchFullScreenChildViewIfNeeded(self.streamView, self.view.bounds.size.height);
+        }
+    }
+}
+
+%end
+
 %hook AWEFeedTableView
+
+- (void)setFrame:(CGRect)frame {
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:self];
+        if (vc && !DYYYIsInDetailVideoPage(vc) && DYYYIsInHomeLiveTab(vc)) {
+            CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+            if (screenH > 0.0 && fabs(frame.origin.y) <= 1.0 && frame.size.height > 0.0 && frame.size.height < screenH - 0.5 && frame.size.height >= screenH - 160.0) {
+                frame.size.height = screenH;
+            }
+        }
+    }
+    %orig(frame);
+}
+
 - (void)layoutSubviews {
     %orig;
 
@@ -10389,9 +10783,18 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
     }
 
     if (DYYYGetBool(@"DYYYEnableFullScreen")) {
-        CGRect frame = self.frame;
-        frame.size.height = self.superview.frame.size.height;
-        self.frame = frame;
+        CGFloat targetH = self.superview ? self.superview.frame.size.height : 0.0;
+        if (DYYYIsInHomeLiveTab(vc)) {
+            CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+            if (screenH > targetH) {
+                targetH = screenH;
+            }
+        }
+        if (targetH > 0.0 && fabs(self.frame.size.height - targetH) > 0.5) {
+            CGRect frame = self.frame;
+            frame.size.height = targetH;
+            self.frame = frame;
+        }
     } else if (gCurrentTabBarHeight > 0) {
         UIWindow *keyWindow = [DYYYUtils getActiveWindow];
         if (keyWindow && keyWindow.safeAreaInsets.bottom == 0) {
@@ -10769,11 +11172,21 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
     }
 
     if (shouldShiftUp && gCurrentTabBarHeight > 0.0) {
-        UIWindow *keyWindow = [DYYYUtils getActiveWindow];
-        CGFloat targetHeight = (keyWindow && keyWindow.safeAreaInsets.bottom == 0)
-                                   ? MAX(0.0, gCurrentTabBarHeight - originalTabBarHeight)
-                                   : gCurrentTabBarHeight;
-        ty -= targetHeight;
+        UIWindow *keyWindow = stackView.window ?: [DYYYUtils getActiveWindow];
+        BOOL containerReachesScreenBottom = YES;
+        if (keyWindow && stackView.superview) {
+            CGRect superRectInWin = [stackView.superview convertRect:stackView.superview.bounds toView:keyWindow];
+            CGFloat screenH = keyWindow.bounds.size.height;
+            if (screenH > 0.0 && CGRectGetMaxY(superRectInWin) > 0.0 && CGRectGetMaxY(superRectInWin) < screenH - 25.0) {
+                containerReachesScreenBottom = NO;
+            }
+        }
+        if (containerReachesScreenBottom) {
+            CGFloat targetHeight = (keyWindow && keyWindow.safeAreaInsets.bottom == 0)
+                                       ? MAX(0.0, gCurrentTabBarHeight - originalTabBarHeight)
+                                       : gCurrentTabBarHeight;
+            ty -= targetHeight;
+        }
     }
 
     CGAffineTransform targetTransform = CGAffineTransformMake(currentScale, 0, 0, currentScale, tx, ty);
@@ -11329,6 +11742,43 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 }
 %end
 
+static void DYYYApplyLandscapeEntryTransform(UIView *entryView) {
+    if (!entryView) {
+        return;
+    }
+    NSString *scaleValue = [[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYNicknameScale"];
+    CGFloat scale = scaleValue.length > 0 ? [scaleValue floatValue] : 1.0;
+    if (scale <= 0.0) {
+        scale = 1.0;
+    }
+
+    // 41.7.0 适配：开启首页全屏后，16:9 横屏视频随全屏容器下移半个底栏高度，交互层却扣除了底栏高度导致「全屏观看」按钮上移遮挡视频；
+    // 按交互层实际缩短量 delta 的一半做正向纵向补偿，使按钮准确回落到视频画面下方。
+    CGFloat ty = 0.0;
+    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+        UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:entryView];
+        if (vc && !DYYYIsInDetailVideoPage(vc)) {
+            UIViewController *interVC = vc;
+            Class playInterCls = %c(AWEPlayInteractionViewController);
+            for (int depth = 0; interVC && playInterCls && ![interVC isKindOfClass:playInterCls] && depth < 8; depth++) {
+                interVC = interVC.parentViewController;
+            }
+            CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+            if (interVC && interVC.isViewLoaded && interVC.view && screenH > 0.0) {
+                CGFloat delta = screenH - interVC.view.frame.size.height;
+                if (delta > 20.0 && delta < 160.0) {
+                    ty = delta * 0.5;
+                }
+            }
+        }
+    }
+
+    CGAffineTransform targetTransform = CGAffineTransformMake(scale, 0, 0, scale, 0, ty);
+    if (!CGAffineTransformEqualToTransform(entryView.transform, targetTransform)) {
+        entryView.transform = targetTransform;
+    }
+}
+
 %hook AWELandscapeFeedEntryView
 
 - (void)setAlpha:(CGFloat)alpha {
@@ -11353,8 +11803,16 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
     if (self.window) {
         [self dyyy_applyGlobalTransparency];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(dyyy_applyGlobalTransparency) name:kDYYYGlobalTransparencyDidChangeNotification object:nil];
+        DYYYApplyLandscapeEntryTransform(self);
     } else {
         [[NSNotificationCenter defaultCenter] removeObserver:self name:kDYYYGlobalTransparencyDidChangeNotification object:nil];
+    }
+}
+
+- (void)setHidden:(BOOL)hidden {
+    %orig(hidden);
+    if (!hidden) {
+        DYYYApplyLandscapeEntryTransform(self);
     }
 }
 
@@ -11376,13 +11834,7 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
         return;
     }
 
-    NSString *scaleValue = [[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYNicknameScale"];
-    CGFloat scale = scaleValue.length > 0 ? [scaleValue floatValue] : 1.0;
-    if (scale > 0 && scale != 1.0) {
-        self.transform = CGAffineTransformMakeScale(scale, scale);
-    } else {
-        self.transform = CGAffineTransformIdentity;
-    }
+    DYYYApplyLandscapeEntryTransform(self);
 }
 
 %end
@@ -12393,6 +12845,12 @@ static void findTargetViewInView(UIView *view) {
                                           ?: objc_getClass("_TtC28AWECommentInputViewSwiftImpl20CommentInputTextView");
         if (commentInputTextClass) {
             %init(DYYYCommentInputTextBlurGroup, AWECommentInputViewSwiftImpl_CommentInputTextView = commentInputTextClass);
+        }
+
+        Class commentTimeCompClass = objc_getClass("_TtCV28AWECommentPanelListSwiftImpl6NEWAPI24CommentCellTimeComponent")
+                                         ?: objc_getClass("AWECommentPanelListSwiftImpl.NEWAPI.CommentCellTimeComponent");
+        if (commentTimeCompClass) {
+            %init(DYYYCommentTimeComponentGroup, AWECommentPanelListSwiftImpl_CommentCellTimeComponent = commentTimeCompClass);
         }
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
