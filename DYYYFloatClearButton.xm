@@ -464,10 +464,7 @@ void initTargetClassNames(void) {
         if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYRemoveTimeProgress"]) {
             view.hidden = NO;
         } else {
-            if (view.tag == DYYY_IGNORE_GLOBAL_ALPHA_TAG) {
-                view.tag = 0;
-            }
-            view.alpha = 1.0;
+            view.alpha = DYGetGlobalAlpha();
         }
         return;
     }

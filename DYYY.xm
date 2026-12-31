@@ -36,7 +36,6 @@ static __weak UICollectionView *gFeedCV = nil;
 static const CGFloat kInvalidAlpha = -1.0;
 static const CGFloat kInvalidHeight = -1.0;
 static CGFloat gGlobalTransparency = kInvalidAlpha;
-static BOOL gGlobalTransparencyInitialized = NO;
 static CGFloat gCurrentTabBarHeight = kInvalidHeight;
 static CGFloat originalTabBarHeight = kInvalidHeight;
 static NSString *const kDYYYGlobalTransparencyKey = @"DYYYGlobalTransparency";
@@ -48,10 +47,6 @@ static NSInteger dyyyGlobalTransparencyMutationDepth = 0;
 static BOOL DYYYHasGlobalTransparencyAncestor(UIView *view) {
     UIView *cur = view.superview;
     for (int depth = 0; cur && depth < 8; depth++) {
-        if (cur.tag == DYYY_IGNORE_GLOBAL_ALPHA_TAG) {
-            cur = cur.superview;
-            continue;
-        }
         if ([objc_getAssociatedObject(cur, &kDYYYGlobalTransparencyContainerKey) boolValue]) {
             return YES;
         }
@@ -644,35 +639,17 @@ static BOOL DYYYIsLiveRecommendCardObject(id obj) {
 }
 
 static void updateGlobalTransparencyCache() {
-    gGlobalTransparencyInitialized = YES;
-    id rawVal = [[NSUserDefaults standardUserDefaults] objectForKey:kDYYYGlobalTransparencyKey];
-    if ([rawVal isKindOfClass:[NSNumber class]]) {
-        float alphaValue = [(NSNumber *)rawVal floatValue];
-        gGlobalTransparency = MIN(MAX(alphaValue, 0.0), 1.0);
-        return;
-    }
-    if ([rawVal isKindOfClass:[NSString class]]) {
-        NSString *transparentValue = [(NSString *)rawVal stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (transparentValue.length > 0) {
-            float alphaValue = 0.0f;
-            NSScanner *scanner = [NSScanner scannerWithString:transparentValue];
-            if ([scanner scanFloat:&alphaValue] && scanner.isAtEnd) {
-                gGlobalTransparency = MIN(MAX(alphaValue, 0.0), 1.0);
-                return;
-            }
+    NSString *transparentValue = DYYYGetString(kDYYYGlobalTransparencyKey);
+    if (transparentValue.length > 0) {
+        float alphaValue;
+        NSScanner *scanner = [NSScanner scannerWithString:transparentValue];
+        if ([scanner scanFloat:&alphaValue] && scanner.isAtEnd) {
+            gGlobalTransparency = MIN(MAX(alphaValue, 0.0), 1.0);
+            return;
         }
     }
     gGlobalTransparency = kInvalidAlpha;
 }
-
-static inline CGFloat DYYYGetGlobalTransparency(void) {
-    if (!gGlobalTransparencyInitialized) {
-        updateGlobalTransparencyCache();
-    }
-    return gGlobalTransparency;
-}
-
-static void DYYYEnforceGlobalTransparencyIfNeeded(UIView *view);
 
 static NSDictionary<NSString *, NSString *> *DYYYTopTabTitleMapping(void) {
     static NSString *cachedRawValue = nil;
@@ -989,8 +966,7 @@ static BOOL DYYYShouldHandleSpeedFeatures(void) {
         [leftLabel sizeToFit];
         leftLabel.frame = CGRectMake(CGRectGetMinX(sliderFrameInParent), labelYPosition, CGRectGetWidth(leftLabel.bounds), labelHeight);
         [DYYYUtils applyColorSettingsToLabel:leftLabel colorHexString:labelColorHex];
-        CGFloat globalAlpha = DYYYGetGlobalTransparency();
-        CGFloat labelAlpha = (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? globalAlpha : 1.0;
+        CGFloat labelAlpha = (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? gGlobalTransparency : 1.0;
         leftLabel.alpha = labelAlpha;
     } else {
         [leftLabel removeFromSuperview];
@@ -1027,8 +1003,7 @@ static BOOL DYYYShouldHandleSpeedFeatures(void) {
         CGFloat rightLabelX = MAX(CGRectGetMaxX(sliderFrameInParent) - CGRectGetWidth(rightLabel.bounds), CGRectGetMinX(sliderFrameInParent));
         rightLabel.frame = CGRectMake(rightLabelX, labelYPosition, CGRectGetWidth(rightLabel.bounds), labelHeight);
         [DYYYUtils applyColorSettingsToLabel:rightLabel colorHexString:labelColorHex];
-        CGFloat globalAlpha = DYYYGetGlobalTransparency();
-        CGFloat labelAlpha = (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? globalAlpha : 1.0;
+        CGFloat labelAlpha = (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? gGlobalTransparency : 1.0;
         rightLabel.alpha = labelAlpha;
     } else {
         [rightLabel removeFromSuperview];
@@ -1036,14 +1011,13 @@ static BOOL DYYYShouldHandleSpeedFeatures(void) {
 
     // 41.7.0 适配：同步进度条本身在独立容器下的全局透明度
     if (![self isKindOfClass:%c(AWEFeedProgressSlider)] && !DYYYHasGlobalTransparencyAncestor(self)) {
-        CGFloat globalAlpha = DYYYGetGlobalTransparency();
         if (DYYYGetBool(@"DYYYHideVideoProgress")) {
             if (self.alpha > 0.01) {
                 self.alpha = 0.0;
             }
-        } else if (globalAlpha != kInvalidAlpha) {
-            if (fabs(self.alpha - globalAlpha) >= 0.005) {
-                self.alpha = globalAlpha;
+        } else if (gGlobalTransparency != kInvalidAlpha) {
+            if (fabs(self.alpha - gGlobalTransparency) >= 0.01) {
+                self.alpha = gGlobalTransparency;
             }
         }
     }
@@ -2823,14 +2797,13 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
     }
     objc_setAssociatedObject(self, &kDYYYGlobalTransparencyContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * globalAlpha;
+        finalAlpha = clampedAlpha * gGlobalTransparency;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
+    if (fabs(self.alpha - finalAlpha) >= 0.01) {
         %orig(finalAlpha);
     }
 }
@@ -2855,7 +2828,6 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
 - (void)layoutSubviews {
     %orig;
     DYYYClearProgressContainerDarkBackgrounds(self);
-    DYYYEnforceGlobalTransparencyIfNeeded(self);
 }
 
 %end
@@ -2877,11 +2849,10 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
         objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(baseAlpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = baseAlpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(baseAlpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * globalAlpha;
+        finalAlpha = clampedAlpha * gGlobalTransparency;
     }
 
     %orig(finalAlpha);
@@ -2916,8 +2887,7 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
 
     UIView *parentView = self.superview;
     if (parentView) {
-        CGFloat globalAlpha = DYYYGetGlobalTransparency();
-        CGFloat labelAlpha = (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? globalAlpha : 1.0;
+        CGFloat labelAlpha = (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? gGlobalTransparency : 1.0;
         UIView *leftLabel = [parentView viewWithTag:10001];
         UIView *rightLabel = [parentView viewWithTag:10002];
         if (leftLabel) {
@@ -3090,8 +3060,7 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
         [leftLabel sizeToFit];
         leftLabel.frame = CGRectMake(CGRectGetMinX(sliderFrameInParent), labelYPosition, CGRectGetWidth(leftLabel.bounds), labelHeight);
         [DYYYUtils applyColorSettingsToLabel:leftLabel colorHexString:labelColorHex];
-        CGFloat globalAlpha = DYYYGetGlobalTransparency();
-        CGFloat labelAlpha = (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? globalAlpha : 1.0;
+        CGFloat labelAlpha = (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? gGlobalTransparency : 1.0;
         leftLabel.alpha = labelAlpha;
     } else {
         [leftLabel removeFromSuperview];
@@ -3128,8 +3097,7 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
         CGFloat rightLabelX = MAX(CGRectGetMaxX(sliderFrameInParent) - CGRectGetWidth(rightLabel.bounds), CGRectGetMinX(sliderFrameInParent));
         rightLabel.frame = CGRectMake(rightLabelX, labelYPosition, CGRectGetWidth(rightLabel.bounds), labelHeight);
         [DYYYUtils applyColorSettingsToLabel:rightLabel colorHexString:labelColorHex];
-        CGFloat globalAlpha = DYYYGetGlobalTransparency();
-        CGFloat labelAlpha = (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? globalAlpha : 1.0;
+        CGFloat labelAlpha = (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? gGlobalTransparency : 1.0;
         rightLabel.alpha = labelAlpha;
     } else {
         [rightLabel removeFromSuperview];
@@ -7185,14 +7153,13 @@ static void DYYYApplyLeftSideBarVisualMask(UIView *view, BOOL hideVisual) {
         objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * globalAlpha;
+        finalAlpha = clampedAlpha * gGlobalTransparency;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
+    if (fabs(self.alpha - finalAlpha) >= 0.01) {
         %orig(finalAlpha);
     }
 }
@@ -7216,7 +7183,6 @@ static void DYYYApplyLeftSideBarVisualMask(UIView *view, BOOL hideVisual) {
 
 - (void)layoutSubviews {
     %orig;
-    DYYYEnforceGlobalTransparencyIfNeeded(self);
 
     BOOL shouldHide = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideStoryProgressSlide"];
     if (!shouldHide)
@@ -11361,49 +11327,31 @@ static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
 - (void)dyyy_applyGlobalTransparency {
     if ([NSThread isMainThread]) {
         if (self.window && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG) {
-            CGFloat globalAlpha = DYYYGetGlobalTransparency();
             NSNumber *stored = objc_getAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey);
-            CGFloat baseAlpha = stored ? stored.floatValue : (self.alpha > 0.01 ? self.alpha : 1.0);
-            if (!stored && self.alpha > 0.01) {
+            CGFloat baseAlpha = stored ? stored.floatValue : self.alpha;
+            if (!stored) {
                 objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(baseAlpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             CGFloat finalAlpha = baseAlpha;
-            if (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+            if (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
                 CGFloat clampedAlpha = MIN(MAX(baseAlpha, 0.0), 1.0);
-                finalAlpha = clampedAlpha * globalAlpha;
+                finalAlpha = clampedAlpha * gGlobalTransparency;
             }
-            if (fabs(self.alpha - finalAlpha) >= 0.005) {
-                dyyyGlobalTransparencyMutationDepth++;
-                self.alpha = finalAlpha;
-                if (dyyyGlobalTransparencyMutationDepth > 0) {
-                    dyyyGlobalTransparencyMutationDepth--;
-                }
+            if (fabs(self.alpha - finalAlpha) >= 0.01) {
+                [UIView animateWithDuration:0.2
+                                 animations:^{
+                                   dyyyGlobalTransparencyMutationDepth++;
+                                   self.alpha = finalAlpha;
+                                   if (dyyyGlobalTransparencyMutationDepth > 0) {
+                                       dyyyGlobalTransparencyMutationDepth--;
+                                   }
+                                 }];
             }
         }
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
           [self dyyy_applyGlobalTransparency];
         });
-    }
-}
-
-static void DYYYEnforceGlobalTransparencyIfNeeded(UIView *view) {
-    if (!view || !view.window || view.tag == DYYY_IGNORE_GLOBAL_ALPHA_TAG) {
-        return;
-    }
-    if (hideButton && hideButton.isElementsHidden) {
-        return;
-    }
-    CGFloat globalAlpha = DYYYGetGlobalTransparency();
-    if (globalAlpha == kInvalidAlpha || DYYYHasGlobalTransparencyAncestor(view)) {
-        return;
-    }
-    if (view.alpha > globalAlpha + 0.02) {
-        NSNumber *stored = objc_getAssociatedObject(view, &kDYYYGlobalTransparencyBaseAlphaKey);
-        if (!stored || stored.floatValue <= 0.01) {
-            objc_setAssociatedObject(view, &kDYYYGlobalTransparencyBaseAlphaKey, @(MIN(MAX(view.alpha, 0.0), 1.0)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        [view dyyy_applyGlobalTransparency];
     }
 }
 
@@ -12935,9 +12883,6 @@ static void DYYYRemoveKeyboardObserver(void) {
     initTargetClassNames();
 
     updateGlobalTransparencyCache();
-    dispatch_async(dispatch_get_main_queue(), ^{
-      [[NSNotificationCenter defaultCenter] postNotificationName:kDYYYGlobalTransparencyDidChangeNotification object:nil];
-    });
 
     [[NSUserDefaults standardUserDefaults] addObserver:(NSObject *)self forKeyPath:kDYYYGlobalTransparencyKey options:NSKeyValueObservingOptionNew context:DYYYGlobalTransparencyContext];
 
@@ -13242,15 +13187,14 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
     }
 
     // 值守全局透明度
-    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * globalAlpha;
+        finalAlpha = clampedAlpha * gGlobalTransparency;
     }
 
-    // 统一应用透明度（始终透传以覆盖动画过程中的目标透明度）
-    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
+    // 统一应用透明度
+    if (fabs(self.alpha - finalAlpha) >= 0.01) {
         %orig(finalAlpha);
     }
 }
@@ -13294,7 +13238,6 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 
 - (void)layoutSubviews {
     %orig;
-    DYYYEnforceGlobalTransparencyIfNeeded(self);
 
     UIViewController *viewController = [DYYYUtils firstAvailableViewControllerFromView:self];
 
@@ -13479,14 +13422,13 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 
     // 41.7.0 适配：IESLiveStackView 不应篡改 dyyyCommentViewVisible（避免离屏直播栈 alpha=0 误藏悬浮倍速按钮）
 
-    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * globalAlpha;
+        finalAlpha = clampedAlpha * gGlobalTransparency;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
+    if (fabs(self.alpha - finalAlpha) >= 0.01) {
         %orig(finalAlpha);
     }
 }
@@ -13508,7 +13450,6 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 
 - (void)layoutSubviews {
     %orig;
-    DYYYEnforceGlobalTransparencyIfNeeded(self);
 
     UIViewController *viewController = [DYYYUtils firstAvailableViewControllerFromView:self];
 
@@ -13671,21 +13612,15 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
         objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * globalAlpha;
+        finalAlpha = clampedAlpha * gGlobalTransparency;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
+    if (fabs(self.alpha - finalAlpha) >= 0.01) {
         %orig(finalAlpha);
     }
-}
-
-- (void)layoutSubviews {
-    %orig;
-    DYYYEnforceGlobalTransparencyIfNeeded(self);
 }
 
 - (void)didMoveToWindow {
@@ -13767,14 +13702,13 @@ static void DYYYApplyLandscapeEntryTransform(UIView *entryView) {
         objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * globalAlpha;
+        finalAlpha = clampedAlpha * gGlobalTransparency;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
+    if (fabs(self.alpha - finalAlpha) >= 0.01) {
         %orig(finalAlpha);
     }
 }
@@ -13804,7 +13738,6 @@ static void DYYYApplyLandscapeEntryTransform(UIView *entryView) {
 
 - (void)layoutSubviews {
     %orig;
-    DYYYEnforceGlobalTransparencyIfNeeded(self);
     if (DYYYGetBool(@"DYYYRemoveEntry")) {
         [self removeFromSuperview];
         return;
@@ -14245,14 +14178,13 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
     }
     objc_setAssociatedObject(self, &kDYYYGlobalTransparencyContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * globalAlpha;
+        finalAlpha = clampedAlpha * gGlobalTransparency;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
+    if (fabs(self.alpha - finalAlpha) >= 0.01) {
         %orig(finalAlpha);
     }
 }
@@ -14277,7 +14209,6 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
 - (void)layoutSubviews {
     %orig;
     DYYYClearProgressContainerDarkBackgrounds(self);
-    DYYYEnforceGlobalTransparencyIfNeeded(self);
 }
 
 %end
@@ -14291,21 +14222,15 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
         objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * globalAlpha;
+        finalAlpha = clampedAlpha * gGlobalTransparency;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
+    if (fabs(self.alpha - finalAlpha) >= 0.01) {
         %orig(finalAlpha);
     }
-}
-
-- (void)layoutSubviews {
-    %orig;
-    DYYYEnforceGlobalTransparencyIfNeeded(self);
 }
 
 - (void)didMoveToWindow {
@@ -14913,17 +14838,6 @@ static void findTargetViewInView(UIView *view) {
 }
 
 %ctor {
-    updateGlobalTransparencyCache();
-    [[NSNotificationCenter defaultCenter] addObserverForName:NSUserDefaultsDidChangeNotification
-                                                      object:nil
-                                                       queue:[NSOperationQueue mainQueue]
-                                                  usingBlock:^(__unused NSNotification *note) {
-        CGFloat prevAlpha = gGlobalTransparency;
-        updateGlobalTransparencyCache();
-        if (fabs(prevAlpha - gGlobalTransparency) >= 0.001) {
-            [[NSNotificationCenter defaultCenter] postNotificationName:kDYYYGlobalTransparencyDidChangeNotification object:nil];
-        }
-    }];
     Class interactionBaseLabelClass = objc_getClass("AWECommentSwiftBizUI.CommentInteractionBaseLabel");
     if (interactionBaseLabelClass) {
         %init(DYYYCommentExactTimeGroup, AWECommentSwiftBizUI_CommentInteractionBaseLabel = interactionBaseLabelClass);
