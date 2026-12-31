@@ -16,6 +16,7 @@
 
 #import "AwemeHeaders.h"
 #import "CityManager.h"
+#import "DYYYBatchUnfollowViewController.h"
 #import "DYYYBottomAlertView.h"
 #import "DYYYManager.h"
 
@@ -14837,7 +14838,766 @@ static void findTargetViewInView(UIView *view) {
     }
 }
 
+// ==================== 关注列表红框位置「批量清理关注」入口 ====================
+
+@interface AWEFollowListUserListHeader : UICollectionReusableView
+- (void)dyyy_layoutBatchCleanButton;
+- (void)dyyy_batchCleanButtonTapped:(UIButton *)sender;
+@end
+
+@interface AWEFollowListUserListSectionController : NSObject
+- (BOOL)isMine;
+@end
+
+@interface AWEFollowListUserListViewModel : NSObject
+@end
+
+@interface DYYYBatchWeakBox : NSObject
+@property(nonatomic, weak) id obj;
+@end
+
+@implementation DYYYBatchWeakBox
+@end
+
+static char kDYYYFollowHeaderIsMineKey;
+static char kDYYYFollowHeaderUserListVMKey;
+static char kDYYYFollowHeaderFollowVCKey;
+static const NSInteger kDYYYBatchCleanButtonTag = 91088;
+
+%hook AWEFollowListUserListHeader
+
+%new
+- (void)dyyy_batchCleanButtonTapped:(UIButton *)sender {
+    DYYYBatchWeakBox *vmBox = objc_getAssociatedObject(self, &kDYYYFollowHeaderUserListVMKey);
+    DYYYBatchWeakBox *vcBox = objc_getAssociatedObject(self, &kDYYYFollowHeaderFollowVCKey);
+    id userListVM = vmBox.obj;
+    UIViewController *hostVC = vcBox.obj;
+    if (!hostVC) {
+        hostVC = [DYYYUtils firstAvailableViewControllerFromView:(UIView *)self];
+    }
+    if (!userListVM && hostVC) {
+        @try {
+            id rootVM = [hostVC respondsToSelector:NSSelectorFromString(@"viewModel")] ? [hostVC valueForKey:@"viewModel"] : nil;
+            if (rootVM && [rootVM respondsToSelector:NSSelectorFromString(@"userListViewModel")]) {
+                userListVM = [rootVM valueForKey:@"userListViewModel"];
+            }
+        } @catch (__unused NSException *e) {
+        }
+    }
+    if (!hostVC) {
+        hostVC = [DYYYUtils topView];
+    }
+    [DYYYBatchUnfollowViewController presentFromViewController:hostVC
+                                             userListViewModel:userListVM
+                                                  followListVC:vcBox.obj ?: hostVC];
+}
+
+%new
+- (void)dyyy_layoutBatchCleanButton {
+    UIView *headerView = (UIView *)self;
+    BOOL isMine = [objc_getAssociatedObject(self, &kDYYYFollowHeaderIsMineKey) boolValue];
+    BOOL enabled = DYYYIsBatchCleanFollowEnabled();
+
+    UIButton *btn = (UIButton *)[headerView viewWithTag:kDYYYBatchCleanButtonTag];
+    if (!isMine || !enabled) {
+        if (btn) {
+            btn.hidden = YES;
+        }
+        return;
+    }
+
+    if (!btn) {
+        btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        btn.tag = kDYYYBatchCleanButtonTag;
+        btn.layer.cornerRadius = 6.0;
+        btn.clipsToBounds = YES;
+        btn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+
+        UIColor *bgColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *trait) {
+            if (trait.userInterfaceStyle == UIUserInterfaceStyleDark) {
+                return [UIColor colorWithRed:0.996 green:0.173 blue:0.333 alpha:0.18];
+            }
+            return [UIColor colorWithRed:0.996 green:0.173 blue:0.333 alpha:0.10];
+        }];
+        UIColor *fgColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *trait) {
+            if (trait.userInterfaceStyle == UIUserInterfaceStyleDark) {
+                return [UIColor colorWithRed:1.0 green:0.30 blue:0.435 alpha:1.0];
+            }
+            return [UIColor colorWithRed:0.996 green:0.173 blue:0.333 alpha:1.0];
+        }];
+        btn.backgroundColor = bgColor;
+        btn.tintColor = fgColor;
+        [btn setTitleColor:fgColor forState:UIControlStateNormal];
+
+        UIImageSymbolConfiguration *iconCfg = [UIImageSymbolConfiguration configurationWithPointSize:11.5 weight:UIImageSymbolWeightMedium];
+        UIImage *icon = [UIImage systemImageNamed:@"trash" withConfiguration:iconCfg];
+        if (icon) {
+            [btn setImage:icon forState:UIControlStateNormal];
+            btn.imageEdgeInsets = UIEdgeInsetsMake(0, 0, 0, 3);
+            btn.titleEdgeInsets = UIEdgeInsetsMake(0, 3, 0, 0);
+        }
+        [btn setTitle:@"批量清理" forState:UIControlStateNormal];
+        [btn addTarget:self action:@selector(dyyy_batchCleanButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [headerView addSubview:btn];
+    }
+
+    CGFloat boundsW = CGRectGetWidth(headerView.bounds);
+    if (boundsW < 100.0) {
+        btn.hidden = YES;
+        return;
+    }
+
+    UIView *sortingView = [self respondsToSelector:NSSelectorFromString(@"sortingView")] ? [self valueForKey:@"sortingView"] : nil;
+    UIView *groupFilterView = [self respondsToSelector:NSSelectorFromString(@"groupFilterView")] ? [self valueForKey:@"groupFilterView"] : nil;
+
+    CGFloat rightMargin = 16.0;
+    if (sortingView && !sortingView.hidden && CGRectGetWidth(sortingView.frame) > 10.0) {
+        CGFloat computed = boundsW - CGRectGetMaxX(sortingView.frame);
+        if (computed >= 8.0 && computed <= 36.0) {
+            rightMargin = computed;
+        }
+    }
+
+    CGFloat btnW = 86.0;
+    CGFloat btnH = 28.0;
+
+    if (groupFilterView && !groupFilterView.hidden && CGRectGetHeight(groupFilterView.frame) >= 16.0) {
+        CGFloat btnX = boundsW - rightMargin - btnW;
+        CGFloat btnY = CGRectGetMidY(groupFilterView.frame) - btnH * 0.5;
+        btn.frame = CGRectMake(btnX, btnY, btnW, btnH);
+        btn.hidden = NO;
+
+        // 给左侧筛选标签列表补右侧内边距，避免标签过多时被「批量清理」遮挡
+        if ([groupFilterView respondsToSelector:NSSelectorFromString(@"collectionView")]) {
+            UICollectionView *cv = [groupFilterView valueForKey:@"collectionView"];
+            if ([cv isKindOfClass:[UICollectionView class]]) {
+                UIEdgeInsets inset = cv.contentInset;
+                CGFloat minRightInset = btnW + rightMargin + 8.0;
+                if (inset.right < minRightInset) {
+                    inset.right = minRightInset;
+                    cv.contentInset = inset;
+                }
+            }
+        }
+        [headerView bringSubviewToFront:btn];
+    } else if (sortingView && !sortingView.hidden && CGRectGetHeight(sortingView.frame) >= 14.0) {
+        CGFloat btnX = CGRectGetMinX(sortingView.frame) - 10.0 - btnW;
+        CGFloat btnY = CGRectGetMidY(sortingView.frame) - btnH * 0.5;
+        btn.frame = CGRectMake(btnX, btnY, btnW, btnH);
+        btn.hidden = NO;
+        [headerView bringSubviewToFront:btn];
+    } else {
+        btn.hidden = YES;
+    }
+}
+
+- (void)layoutSubviews {
+    %orig;
+    [(id)self dyyy_layoutBatchCleanButton];
+}
+
+- (void)configGroupFilterList:(id)list
+       currentGroupFilterType:(long long)type
+      groupFilterClickedBlock:(id)block
+       groupFilterEnableBlock:(id)enableBlock {
+    %orig;
+    [(id)self dyyy_layoutBatchCleanButton];
+}
+
+%end
+
+%hook AWEFollowListUserListSectionController
+
+- (void)configSupplementaryHeaderView:(id)view {
+    %orig;
+    if (!view) return;
+    BOOL isMine = NO;
+    @try {
+        if ([self respondsToSelector:@selector(isMine)]) {
+            isMine = [[self valueForKey:@"isMine"] boolValue];
+        }
+    } @catch (__unused NSException *e) {
+    }
+    objc_setAssociatedObject(view, &kDYYYFollowHeaderIsMineKey, @(isMine), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if (isMine) {
+        id vm = nil;
+        id vc = nil;
+        @try {
+            if ([self respondsToSelector:NSSelectorFromString(@"viewModel")]) {
+                vm = [self valueForKey:@"viewModel"];
+            }
+            if ([self respondsToSelector:NSSelectorFromString(@"viewController")]) {
+                vc = [self valueForKey:@"viewController"];
+            }
+        } @catch (__unused NSException *e) {
+        }
+        DYYYBatchWeakBox *vmBox = [[DYYYBatchWeakBox alloc] init];
+        vmBox.obj = vm;
+        objc_setAssociatedObject(view, &kDYYYFollowHeaderUserListVMKey, vmBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        DYYYBatchWeakBox *vcBox = [[DYYYBatchWeakBox alloc] init];
+        vcBox.obj = vc;
+        objc_setAssociatedObject(view, &kDYYYFollowHeaderFollowVCKey, vcBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    if ([view respondsToSelector:@selector(dyyy_layoutBatchCleanButton)]) {
+        [(id)view dyyy_layoutBatchCleanButton];
+    }
+}
+
+%end
+
+%hook AWEFollowListUserListViewModel
+
+- (void)didFinishUnFollowUser:(id)user status:(long long)status error:(id)error {
+    %orig;
+    if (DYYYBatchUnfollowIsActive()) {
+        DYYYBatchUnfollowNotifyResult(user, status, error);
+    }
+}
+
+%end
+
+// ==================== 移除分享多选联系人「建群并发送」按钮 ====================
+
+@interface AWEIMShareInputViewController : UIViewController
+@property(nonatomic, strong) UIButton *createGroupButton;
+@property(nonatomic, strong) UIButton *createGroupButton_V2;
+@end
+
+%hook AWEIMShareInputViewController
+
+- (BOOL)shouldShowCreatGroupButton {
+    if (DYYYGetBool(@"DYYYHideShareCreateGroup")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)enableGroupShareBySelectedShareList:(id)list panelType:(long long)type {
+    if (DYYYGetBool(@"DYYYHideShareCreateGroup")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)showBottomCreatGroupButton:(BOOL)button {
+    if (DYYYGetBool(@"DYYYHideShareCreateGroup")) {
+        %orig(NO);
+        if (self.createGroupButton) self.createGroupButton.hidden = YES;
+        if (self.createGroupButton_V2) self.createGroupButton_V2.hidden = YES;
+        return;
+    }
+    %orig;
+}
+
+- (void)p_refreshCreateGroupButtonLayout {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideShareCreateGroup")) {
+        if (self.createGroupButton) self.createGroupButton.hidden = YES;
+        if (self.createGroupButton_V2) self.createGroupButton_V2.hidden = YES;
+    }
+}
+
+- (void)updateUIWithSelectedShareList:(id)list {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideShareCreateGroup")) {
+        if (self.createGroupButton) self.createGroupButton.hidden = YES;
+        if (self.createGroupButton_V2) self.createGroupButton_V2.hidden = YES;
+    }
+}
+
+%end
+
+%group DYYYShareAdditionTextGroup
+
+%hook AWEIMShareImpl_ShareAdditionTextView
+
+- (void)updateButtons:(NSArray *)buttons {
+    if (DYYYGetBool(@"DYYYHideShareCreateGroup") && [buttons isKindOfClass:[NSArray class]] && buttons.count > 1) {
+        NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:buttons.count];
+        for (id cfg in buttons) {
+            NSString *title = nil;
+            @try {
+                if ([cfg respondsToSelector:@selector(title)]) {
+                    title = [cfg valueForKey:@"title"];
+                }
+            } @catch (__unused NSException *e) {
+            }
+            if ([title isKindOfClass:[NSString class]] &&
+                ([title containsString:@"建群"] || [title containsString:@"创建群"])) {
+                continue;
+            }
+            [filtered addObject:cfg];
+        }
+        if (filtered.count > 0 && filtered.count < buttons.count) {
+            %orig([filtered copy]);
+            return;
+        }
+    }
+    %orig;
+}
+
+- (void)updateButtonLayout {
+    %orig;
+    if (!DYYYGetBool(@"DYYYHideShareCreateGroup")) {
+        return;
+    }
+    UIView *selfView = (UIView *)self;
+    for (UIView *sub in selfView.subviews) {
+        if ([sub isKindOfClass:[UIStackView class]]) {
+            UIStackView *stack = (UIStackView *)sub;
+            if (stack.axis == UILayoutConstraintAxisHorizontal && stack.arrangedSubviews.count > 1) {
+                for (UIView *item in stack.arrangedSubviews) {
+                    if ([item isKindOfClass:[UIButton class]]) {
+                        NSString *t = [(UIButton *)item currentTitle] ?: [(UIButton *)item titleForState:UIControlStateNormal];
+                        if ([t isKindOfClass:[NSString class]] &&
+                            ([t containsString:@"建群"] || [t containsString:@"创建群"])) {
+                            item.hidden = YES;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+%end
+
+%end
+
+// ==================== 个人主页：移除创建多闪仔仔 & 头像右下角加号移除/改为拍摄 ====================
+
+@interface AWERouter : NSObject
++ (BOOL)transferToURLString:(NSString *)urlString;
+@end
+
+@interface AWEProfileHeaderZaizaiCapsuleHandler : NSObject
++ (BOOL)shouldDisplayWithUser:(id)user isCurrentUser:(BOOL)isCurrentUser;
+- (BOOL)shouldDisplayWithUser:(id)user context:(id)context;
+@end
+
+@interface AWERLVirtualView (DYYYVirtualHide)
+@property(nonatomic, assign) BOOL hidden;
+@property(nonatomic, assign) CGFloat alpha;
+@property(nonatomic, assign) CGSize size;
+@property(nonatomic, assign) BOOL userInteractionEnabled;
+@property(nonatomic, copy) id singleTapBlock;
+@property(nonatomic, weak) UIView *renderedView;
+- (NSArray *)subviews;
+@end
+
+@interface AWEProfileHeaderGenericCapsuleComponent : NSObject
+@property(nonatomic, strong) id businessHandler;
+@property(nonatomic, strong) id contentNode;
+@property(nonatomic, strong) id iconNode;
+@property(nonatomic, strong) id iconInsetsNode;
+@property(nonatomic, strong) id textNode;
+@property(nonatomic, strong) id arrowNode;
+@property(nonatomic, strong) id reachAccessoryView;
+- (id)buildVirtualView:(id)view;
+- (id)capsuleVirtualView;
+- (double)p_containerHeight;
+- (void)updateComponentData:(id)data;
+@end
+
+@interface AWEProfileHeaderGenericOperationCharacterAvatarComponent : NSObject
+@property(nonatomic, strong) id characterAvatarNode;
+@property(nonatomic, strong) id iconNode;
+@property(nonatomic, strong) id iconInsetsNode;
+@property(nonatomic, strong) id textNode;
+@property(nonatomic, strong) id arrowNode;
+@property(nonatomic, strong) id reachAccessoryView;
++ (BOOL)isCapsuleReachVisibleWithUser:(id)user isCurrentUser:(BOOL)isCurrentUser;
+- (id)buildVirtualView:(id)view;
+- (id)capsuleVirtualView;
+- (double)p_containerHeight;
+- (void)updateComponentData:(id)data;
+- (void)p_updateCharacterAvatarWithAvatarDataModel:(id)model hiddenArrow:(BOOL)arrow;
+@end
+
+@interface AWEProfileHeaderDSVirtualAvatarSectionProvider : NSObject
++ (BOOL)shouldShowSectionWithContext:(id)context;
+@end
+
+@interface AWEProfileHeaderVirtualPersonalSectionProvider : NSObject
++ (BOOL)shouldShowSectionWithContext:(id)context;
+@end
+
+@interface AWEProfileAvatarStoryPublishController : NSObject
+@property(nonatomic, strong) UIButton *story25PublishButton;
+@property(nonatomic, weak) UIView *story25PublishContainerView;
+- (BOOL)canShow;
+- (void)updateUIWithContainerView:(id)containerView anchorView:(id)anchorView;
+- (void)resetUI;
+- (BOOL)shouldCustomTapAction;
+- (void)handleCustomTapAction;
+- (void)profileAvatarWillAppear;
+- (BOOL)shouldShowStandardPopover;
+- (BOOL)p_shouldAddHollowMasks;
+- (void)setStory25PublishPlusBackgroundColor:(id)color;
+@end
+
+static UIColor *DYYYDouyinRedColor(void) {
+    return [UIColor colorWithRed:254.0 / 255.0 green:44.0 / 255.0 blue:85.0 / 255.0 alpha:1.0];
+}
+
+static void DYYYApplyDouyinRedToProfilePlusButton(AWEProfileAvatarStoryPublishController *ctrl) {
+    if (!ctrl || DYYYGetBool(@"DYYYHideProfileAvatarPlus") || !DYYYGetBool(@"DYYYReplaceProfileAvatarPlusToShoot")) {
+        return;
+    }
+    UIColor *dyRed = DYYYDouyinRedColor();
+    if ([ctrl respondsToSelector:@selector(setStory25PublishPlusBackgroundColor:)]) {
+        [ctrl setStory25PublishPlusBackgroundColor:dyRed];
+    }
+    UIButton *btn = [ctrl respondsToSelector:@selector(story25PublishButton)] ? ctrl.story25PublishButton : nil;
+    if (!btn) {
+        return;
+    }
+
+    // 统一将所有绿色背景容器/按钮改为抖音红
+    BOOL styledBg = NO;
+    if (btn.backgroundColor) {
+        CGFloat a = 0;
+        [btn.backgroundColor getRed:nil green:nil blue:nil alpha:&a];
+        if (a > 0.1) {
+            btn.backgroundColor = dyRed;
+            styledBg = YES;
+        }
+    }
+    for (UIView *sub in btn.subviews) {
+        if (sub.backgroundColor) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if ([sub.backgroundColor getRed:&r green:&g blue:&b alpha:&a] && a > 0.1 && g > r + 0.15) {
+                sub.backgroundColor = dyRed;
+                styledBg = YES;
+            }
+        }
+    }
+    if (!styledBg) {
+        CGFloat side = MIN(CGRectGetWidth(btn.bounds), CGRectGetHeight(btn.bounds));
+        if (side < 16.0) {
+            side = 26.0;
+        }
+        btn.backgroundColor = dyRed;
+        btn.layer.cornerRadius = side * 0.5;
+        btn.clipsToBounds = YES;
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:side * 0.52 weight:UIImageSymbolWeightBold];
+        UIImage *plusImg = [[UIImage systemImageNamed:@"plus" withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        if (plusImg) {
+            btn.tintColor = [UIColor whiteColor];
+            [btn setImage:plusImg forState:UIControlStateNormal];
+            [btn setBackgroundImage:nil forState:UIControlStateNormal];
+        }
+    }
+}
+
+%hook AWEProfileHeaderZaizaiCapsuleHandler
+
++ (BOOL)shouldDisplayWithUser:(id)user isCurrentUser:(BOOL)isCurrentUser {
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldDisplayWithUser:(id)user context:(id)context {
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+%hook AWEProfileHeaderDSVirtualAvatarSectionProvider
+
++ (BOOL)shouldShowSectionWithContext:(id)context {
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+%hook AWEProfileHeaderVirtualPersonalSectionProvider
+
++ (BOOL)shouldShowSectionWithContext:(id)context {
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+static void DYYYHideVirtualNodeSafely(id node) {
+    if (!node) return;
+    if ([node respondsToSelector:@selector(setHidden:)]) {
+        [(AWERLVirtualView *)node setHidden:YES];
+    }
+    if ([node respondsToSelector:@selector(setAlpha:)]) {
+        [(AWERLVirtualView *)node setAlpha:0.0];
+    }
+    if ([node respondsToSelector:@selector(setSize:)]) {
+        [(AWERLVirtualView *)node setSize:CGSizeZero];
+    }
+    if ([node respondsToSelector:@selector(setUserInteractionEnabled:)]) {
+        [(AWERLVirtualView *)node setUserInteractionEnabled:NO];
+    }
+    if ([node respondsToSelector:@selector(setSingleTapBlock:)]) {
+        [(AWERLVirtualView *)node setSingleTapBlock:nil];
+    }
+    if ([node respondsToSelector:@selector(renderedView)]) {
+        UIView *rv = [(AWERLVirtualView *)node renderedView];
+        if (rv) {
+            rv.hidden = YES;
+            rv.alpha = 0.0;
+            rv.userInteractionEnabled = NO;
+        }
+    }
+    // 关键：AWERLVirtualFlexView 渲染时子节点会被拍平到父视图，必须递归隐藏全部子虚拟节点
+    if ([node respondsToSelector:@selector(subviews)]) {
+        NSArray *children = [(AWERLVirtualView *)node subviews];
+        if ([children isKindOfClass:[NSArray class]]) {
+            for (id child in children) {
+                if (child && child != node) {
+                    DYYYHideVirtualNodeSafely(child);
+                }
+            }
+        }
+    }
+}
+
+static void DYYYHideAllNodesOnProfileAvatarCapsule(id comp) {
+    if (!comp) return;
+    NSArray<NSString *> *keys = @[@"characterAvatarNode", @"contentNode", @"iconNode", @"iconInsetsNode", @"textNode", @"arrowNode", @"reachAccessoryView"];
+    for (NSString *key in keys) {
+        SEL sel = NSSelectorFromString(key);
+        if ([comp respondsToSelector:sel]) {
+            @try {
+                id n = [comp valueForKey:key];
+                if (n) {
+                    DYYYHideVirtualNodeSafely(n);
+                }
+            } @catch (__unused NSException *e) {
+            }
+        }
+    }
+}
+
+%hook AWEProfileHeaderGenericOperationCharacterAvatarComponent
+
++ (BOOL)isCapsuleReachVisibleWithUser:(id)user isCurrentUser:(BOOL)isCurrentUser {
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (double)p_containerHeight {
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        return 0.0;
+    }
+    return %orig;
+}
+
+- (void)updateComponentData:(id)data {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        DYYYHideAllNodesOnProfileAvatarCapsule(self);
+    }
+}
+
+- (void)p_updateCharacterAvatarWithAvatarDataModel:(id)model hiddenArrow:(BOOL)arrow {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        DYYYHideAllNodesOnProfileAvatarCapsule(self);
+    }
+}
+
+- (id)buildVirtualView:(id)view {
+    id v = %orig;
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        DYYYHideVirtualNodeSafely(v);
+        DYYYHideAllNodesOnProfileAvatarCapsule(self);
+    }
+    return v;
+}
+
+- (id)capsuleVirtualView {
+    id v = %orig;
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        DYYYHideVirtualNodeSafely(v);
+        DYYYHideAllNodesOnProfileAvatarCapsule(self);
+    }
+    return v;
+}
+
+%end
+
+%hook AWEProfileHeaderGenericCapsuleComponent
+
+- (double)p_containerHeight {
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        Class zaizaiCls = %c(AWEProfileHeaderZaizaiCapsuleHandler);
+        id handler = [self respondsToSelector:@selector(businessHandler)] ? self.businessHandler : nil;
+        if (handler && zaizaiCls && [handler isKindOfClass:zaizaiCls]) {
+            return 0.0;
+        }
+    }
+    return %orig;
+}
+
+- (void)updateComponentData:(id)data {
+    %orig;
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        Class zaizaiCls = %c(AWEProfileHeaderZaizaiCapsuleHandler);
+        id handler = [self respondsToSelector:@selector(businessHandler)] ? self.businessHandler : nil;
+        if (handler && zaizaiCls && [handler isKindOfClass:zaizaiCls]) {
+            DYYYHideAllNodesOnProfileAvatarCapsule(self);
+        }
+    }
+}
+
+- (id)buildVirtualView:(id)view {
+    id v = %orig;
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        BOOL isZaizai = NO;
+        Class zaizaiCls = %c(AWEProfileHeaderZaizaiCapsuleHandler);
+        id handler = [self respondsToSelector:@selector(businessHandler)] ? self.businessHandler : nil;
+        if (handler && zaizaiCls && [handler isKindOfClass:zaizaiCls]) {
+            isZaizai = YES;
+        }
+        if (!isZaizai) {
+            @try {
+                id textNode = [self respondsToSelector:@selector(textNode)] ? self.textNode : nil;
+                NSString *txt = (textNode && [textNode respondsToSelector:@selector(text)]) ? [textNode valueForKey:@"text"] : nil;
+                if ([txt isKindOfClass:[NSString class]] && ([txt containsString:@"多闪"] || [txt containsString:@"仔仔"])) {
+                    isZaizai = YES;
+                }
+            } @catch (__unused NSException *e) {
+            }
+        }
+        if (isZaizai) {
+            DYYYHideVirtualNodeSafely(v);
+            DYYYHideAllNodesOnProfileAvatarCapsule(self);
+        }
+    }
+    return v;
+}
+
+- (id)capsuleVirtualView {
+    id v = %orig;
+    if (DYYYGetBool(@"DYYYHideProfileDuoshanZaizai")) {
+        Class zaizaiCls = %c(AWEProfileHeaderZaizaiCapsuleHandler);
+        id handler = [self respondsToSelector:@selector(businessHandler)] ? self.businessHandler : nil;
+        if (handler && zaizaiCls && [handler isKindOfClass:zaizaiCls]) {
+            DYYYHideVirtualNodeSafely(v);
+            DYYYHideAllNodesOnProfileAvatarCapsule(self);
+        }
+    }
+    return v;
+}
+
+%end
+
+%hook AWEProfileAvatarStoryPublishController
+
+- (BOOL)canShow {
+    if (DYYYGetBool(@"DYYYHideProfileAvatarPlus")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)p_shouldAddHollowMasks {
+    if (DYYYGetBool(@"DYYYHideProfileAvatarPlus")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldShowStandardPopover {
+    if (DYYYGetBool(@"DYYYHideProfileAvatarPlus")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldCustomTapAction {
+    if (DYYYGetBool(@"DYYYHideProfileAvatarPlus")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)setStory25PublishPlusBackgroundColor:(id)color {
+    if (!DYYYGetBool(@"DYYYHideProfileAvatarPlus") && DYYYGetBool(@"DYYYReplaceProfileAvatarPlusToShoot")) {
+        %orig(DYYYDouyinRedColor());
+        return;
+    }
+    %orig;
+}
+
+- (void)updateUIWithContainerView:(id)containerView anchorView:(id)anchorView {
+    if (DYYYGetBool(@"DYYYHideProfileAvatarPlus")) {
+        [self resetUI];
+        if (self.story25PublishButton) {
+            self.story25PublishButton.hidden = YES;
+        }
+        if (self.story25PublishContainerView) {
+            self.story25PublishContainerView.hidden = YES;
+        }
+        return;
+    }
+    %orig;
+    if (DYYYGetBool(@"DYYYReplaceProfileAvatarPlusToShoot")) {
+        DYYYApplyDouyinRedToProfilePlusButton(self);
+    }
+}
+
+- (void)profileAvatarWillAppear {
+    %orig;
+    if (!DYYYGetBool(@"DYYYHideProfileAvatarPlus") && DYYYGetBool(@"DYYYReplaceProfileAvatarPlusToShoot")) {
+        DYYYApplyDouyinRedToProfilePlusButton(self);
+    }
+}
+
+- (void)handleCustomTapAction {
+    if (DYYYGetBool(@"DYYYHideProfileAvatarPlus")) {
+        return;
+    }
+    if (DYYYGetBool(@"DYYYReplaceProfileAvatarPlusToShoot")) {
+        Class routerCls = %c(AWERouter);
+        BOOL opened = NO;
+        if (routerCls && [routerCls respondsToSelector:@selector(transferToURLString:)]) {
+            opened = [(id)routerCls transferToURLString:@"aweme://studio/create?type=normal&enter_from=personal_shoot"];
+            if (!opened) {
+                opened = [(id)routerCls transferToURLString:@"aweme://studio/create?enter_from=direct_shoot&enter_method=click_plus_landing"];
+            }
+            if (!opened) {
+                opened = [(id)routerCls transferToURLString:@"aweme://studio/create"];
+            }
+        }
+        if (opened) {
+            return;
+        }
+    }
+    %orig;
+}
+
+%end
+
 %ctor {
+    Class shareAdditionTextClass = objc_getClass("_TtC14AWEIMShareImpl21ShareAdditionTextView")
+                                       ?: objc_getClass("AWEIMShareImpl.ShareAdditionTextView");
+    if (shareAdditionTextClass) {
+        %init(DYYYShareAdditionTextGroup, AWEIMShareImpl_ShareAdditionTextView = shareAdditionTextClass);
+    }
+
     Class interactionBaseLabelClass = objc_getClass("AWECommentSwiftBizUI.CommentInteractionBaseLabel");
     if (interactionBaseLabelClass) {
         %init(DYYYCommentExactTimeGroup, AWECommentSwiftBizUI_CommentInteractionBaseLabel = interactionBaseLabelClass);

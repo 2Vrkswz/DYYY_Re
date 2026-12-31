@@ -2326,10 +2326,36 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
               @"detail" : @"",
               @"cellType" : @37,
               @"imageName" : @"ic_eyeslash_outlined_16"
+          },
+          @{
+              @"identifier" : @"DYYYHideProfileDuoshanZaizai",
+              @"title" : @"移除主页创建多闪仔仔",
+              @"subTitle" : @"移除个人主页昵称下方的「创建多闪仔仔」胶囊入口",
+              @"detail" : @"",
+              @"cellType" : @37,
+              @"imageName" : @"ic_eyeslash_outlined_16"
+          },
+          @{
+              @"identifier" : @"DYYYHideProfileAvatarPlus",
+              @"title" : @"移除主页头像右下角加号",
+              @"subTitle" : @"移除个人主页头像右下角的绿色「+」号按钮，并恢复完整圆形头像",
+              @"detail" : @"",
+              @"cellType" : @37,
+              @"imageName" : @"ic_eyeslash_outlined_16"
           }
       ];
       for (NSDictionary *dict in messageAndMineSettings) {
           AWESettingItemModel *item = [DYYYSettingsHelper createSettingItem:dict];
+          if ([item.identifier isEqualToString:@"DYYYHideProfileAvatarPlus"]) {
+              void (^origSwitchBlock)(void) = item.switchChangedBlock;
+              __weak AWESettingItemModel *weakItem = item;
+              item.switchChangedBlock = ^{
+                if (origSwitchBlock) origSwitchBlock();
+                if (weakItem && weakItem.isSwitchOn) {
+                    [DYYYSettingsHelper setUserDefaults:@NO forKey:@"DYYYReplaceProfileAvatarPlusToShoot"];
+                }
+              };
+          }
           [messageAndMineItems addObject:item];
       }
 
@@ -3052,6 +3078,15 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
         [rootVC.navigationController pushViewController:(UIViewController *)panelSubVC animated:YES];
       };
       [modernpanels addObject:hidePanelItemsEntry];
+      AWESettingItemModel *hideShareCreateGroupItem = [DYYYSettingsHelper createSettingItem:@{
+          @"identifier" : @"DYYYHideShareCreateGroup",
+          @"title" : @"移除建群发送",
+          @"subTitle" : @"移除分享多选联系人底部的「建群并发送」按钮，保留「分别发送」并自动撑满宽度",
+          @"detail" : @"",
+          @"cellType" : @37,
+          @"imageName" : @"ic_eyeslash_outlined_16"
+      }];
+      [modernpanels addObject:hideShareCreateGroupItem];
 
       // 【长按评论分类】
       NSMutableArray<AWESettingItemModel *> *commentpanel = [NSMutableArray array];
@@ -3582,6 +3617,22 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
             @"detail" : @"",
             @"cellType" : @6,
             @"imageName" : @"ic_personcircleclean_outlined_20"},
+          @{
+              @"identifier" : @"DYYYEnableBatchCleanFollow",
+              @"title" : @"关注页批量清理入口",
+              @"subTitle" : @"在「我的关注」筛选栏右侧显示「批量清理」按钮，支持按单向/互关/特别关注筛选并带保护开关批量取关",
+              @"detail" : @"",
+              @"cellType" : @37,
+              @"imageName" : @"ic_trash_outlined_20"
+          },
+          @{
+              @"identifier" : @"DYYYReplaceProfileAvatarPlusToShoot",
+              @"title" : @"主页头像加号改为拍摄",
+              @"subTitle" : @"点击个人主页头像右下角「+」号直接打开抖音拍摄发布相机，加号变为抖音红（开启后自动关闭「移除主页头像右下角加号」）",
+              @"detail" : @"",
+              @"cellType" : @37,
+              @"imageName" : @"ic_camera_outlined"
+          },
           @{@"identifier" : @"DYYYCommentCopyText",
             @"title" : @"复制评论移除昵称",
             @"detail" : @"",
@@ -3691,6 +3742,20 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
 
       for (NSDictionary *dict in interactionSettings) {
           AWESettingItemModel *item = [DYYYSettingsHelper createSettingItem:dict];
+          if ([item.identifier isEqualToString:@"DYYYEnableBatchCleanFollow"] &&
+              [[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYEnableBatchCleanFollow"] == nil) {
+              item.isSwitchOn = YES;
+          }
+          if ([item.identifier isEqualToString:@"DYYYReplaceProfileAvatarPlusToShoot"]) {
+              void (^origSwitchBlock)(void) = item.switchChangedBlock;
+              __weak AWESettingItemModel *weakItem = item;
+              item.switchChangedBlock = ^{
+                if (origSwitchBlock) origSwitchBlock();
+                if (weakItem && weakItem.isSwitchOn) {
+                    [DYYYSettingsHelper setUserDefaults:@NO forKey:@"DYYYHideProfileAvatarPlus"];
+                }
+              };
+          }
           if ([item.identifier isEqualToString:@"DYYYDoubleTapMenuSettings"]) {
               __weak AWESettingItemModel *weakItem = item;
               item.cellTappedBlock = ^{

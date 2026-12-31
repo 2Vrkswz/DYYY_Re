@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-3.0.0--5-0BDF9A?style=flat&labelColor=black" />
+  <img src="https://img.shields.io/badge/Version-3.0.0--6-0BDF9A?style=flat&labelColor=black" />
   <img src="https://img.shields.io/badge/Platform-iOS%2014.0%2B-black?style=flat&labelColor=black" />
   <img src="https://img.shields.io/badge/App-%E6%8A%96%E9%9F%B3%2041.7.0-black?style=flat&labelColor=black" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat&labelColor=black" />

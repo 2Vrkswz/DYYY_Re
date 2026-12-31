@@ -1,7 +1,7 @@
 #ifndef DYYYConstants_h
 #define DYYYConstants_h
 
-#define DYYY_VERSION @"3.0.0-5"
+#define DYYY_VERSION @"3.0.0-6"
 #define DYYY_NAME @"DYYY_Re"
 #define DYYY_SETTINGS_NAME @"DYYY_Re 设置"
 
