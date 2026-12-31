@@ -28,6 +28,9 @@ static void showIconOptionsDialog(NSString *title, UIImage *previewImage, NSStri
 extern "C" {
 #endif
 void *kViewModelKey = &kViewModelKey;
+extern void DYYYApplyFeedNowPlayingSettingChange(BOOL disableNowPlayingInfo);
+extern void DYYYRefreshCommentAudioReplaceState(void);
+extern void DYYYOpenCommentAudioPanel(UIViewController *hostVC);
 #ifdef __cplusplus
 }
 #endif
@@ -1235,9 +1238,41 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
           @{
               @"identifier" : @"DYYYEnableLongPressSpeedGesture",
               @"title" : @"上下控制倍速",
-              @"subTitle" : @"长按时可通过上下滑动调整倍速",
+              @"subTitle" : @"长按时上滑/下滑切换自定义档位，到位后往左滑动锁定倍速；开启后默认关闭原生长按下滑锁定倍速",
               @"detail" : @"",
               @"cellType" : @37,
+              @"imageName" : @"ic_speed_outlined_20"
+          },
+          @{
+              @"identifier" : @"DYYYLongPressSpeedUp1",
+              @"title" : @"上滑1档倍速",
+              @"subTitle" : @"长按后向上轻滑触发的自定义倍速（范围 0.25~5.0，默认 2.5）",
+              @"detail" : @"默认 2.5",
+              @"cellType" : @20,
+              @"imageName" : @"ic_speed_outlined_20"
+          },
+          @{
+              @"identifier" : @"DYYYLongPressSpeedUp2",
+              @"title" : @"上滑2档倍速",
+              @"subTitle" : @"长按后继续上滑触发的自定义倍速（范围 0.25~5.0，默认 3.0）",
+              @"detail" : @"默认 3.0",
+              @"cellType" : @20,
+              @"imageName" : @"ic_speed_outlined_20"
+          },
+          @{
+              @"identifier" : @"DYYYLongPressSpeedDown1",
+              @"title" : @"下滑1档倍速",
+              @"subTitle" : @"长按后向下轻滑触发的自定义倍速（范围 0.25~5.0，默认 1.5）",
+              @"detail" : @"默认 1.5",
+              @"cellType" : @20,
+              @"imageName" : @"ic_speed_outlined_20"
+          },
+          @{
+              @"identifier" : @"DYYYLongPressSpeedDown2",
+              @"title" : @"下滑2档倍速",
+              @"subTitle" : @"长按后继续下滑触发的自定义倍速（范围 0.25~5.0，默认 1.25）",
+              @"detail" : @"默认 1.25",
+              @"cellType" : @20,
               @"imageName" : @"ic_speed_outlined_20"
           },
           @{@"identifier" : @"DYYYEnableArea",
@@ -1401,13 +1436,30 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
             @"subTitle" : @"访问他人主页或浏览视频时拦截访客记录上报请求",
             @"detail" : @"",
             @"cellType" : @37,
+            @"imageName" : @"ic_eyeslash_outlined_16"},
+          @{@"identifier" : @"DYYYDisableFeedNowPlayingInfo",
+            @"title" : @"屏蔽灵动岛播放信息",
+            @"subTitle" : @"屏蔽抖音推送到灵动岛与锁屏控制中心的播放信息，不影响正常播放",
+            @"detail" : @"",
+            @"cellType" : @37,
             @"imageName" : @"ic_eyeslash_outlined_16"}
       ];
 
       for (NSDictionary *dict in miscellaneousSettings) {
           AWESettingItemModel *item = [DYYYSettingsHelper createSettingItem:dict cellTapHandlers:cellTapHandlers];
 
-          if ([item.identifier isEqualToString:@"DYYYLiveQuality"]) {
+          if ([item.identifier isEqualToString:@"DYYYDisableFeedNowPlayingInfo"]) {
+              void (^origSwitchChanged)(void) = item.switchChangedBlock;
+              __weak AWESettingItemModel *weakItem = item;
+              item.switchChangedBlock = ^{
+                  if (origSwitchChanged) {
+                      origSwitchChanged();
+                  }
+                  AWESettingItemModel *strongItem = weakItem;
+                  BOOL isOn = strongItem ? strongItem.isSwitchOn : [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYDisableFeedNowPlayingInfo"];
+                  DYYYApplyFeedNowPlayingSettingChange(isOn);
+              };
+          } else if ([item.identifier isEqualToString:@"DYYYLiveQuality"]) {
               NSString *savedQuality = [[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYLiveQuality"] ?: @"自动";
               item.detail = savedQuality;
               item.cellTappedBlock = ^{
@@ -3392,6 +3444,22 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
             @"imageName" : @"ic_playbackquaver_outlined"
         },
         @{
+            @"identifier" : @"DYYYEnableCommentAudioReplace",
+            @"title" : @"评论区语音替换",
+            @"subTitle" : @"开启后评论区顶栏显示波形入口，支持本地音频替换、录音转音色、火山AI配音与保存评论语音至语音库",
+            @"detail" : @"",
+            @"cellType" : @37,
+            @"imageName" : @"ic_playbackquaver_outlined"
+        },
+        @{
+            @"identifier" : @"DYYYOpenCommentAudioPanel",
+            @"title" : @"语音替换与AI配音管理",
+            @"subTitle" : @"直接打开语音库、音频导入与火山引擎 AI 语音合成面板",
+            @"detail" : @"打开面板",
+            @"cellType" : @26,
+            @"imageName" : @"ic_playbackquaver_outlined"
+        },
+        @{
             @"identifier" : @"DYYYForceDownloadEmotion",
             @"title" : @"保存评论区表情包",
             @"subTitle" : @"长按评论或者长按表情包",
@@ -3420,7 +3488,20 @@ void showDYYYSettingsVC(UIViewController *rootVC, BOOL hasAgreed) {
           AWESettingItemModel *item = [DYYYSettingsHelper createSettingItem:dict cellTapHandlers:cellTapHandlers];
 
           // 特殊处理接口解析保存媒体选项
-          if ([item.identifier isEqualToString:@"DYYYInterfaceDownload"]) {
+          if ([item.identifier isEqualToString:@"DYYYEnableCommentAudioReplace"]) {
+              void (^origSwitchChanged)(void) = item.switchChangedBlock;
+              item.switchChangedBlock = ^{
+                  if (origSwitchChanged) {
+                      origSwitchChanged();
+                  }
+                  DYYYRefreshCommentAudioReplaceState();
+              };
+          } else if ([item.identifier isEqualToString:@"DYYYOpenCommentAudioPanel"]) {
+              item.detail = @"打开面板";
+              item.cellTappedBlock = ^{
+                  DYYYOpenCommentAudioPanel(topView());
+              };
+          } else if ([item.identifier isEqualToString:@"DYYYInterfaceDownload"]) {
               // 获取已保存的接口URL
               NSString *savedURL = [[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYInterfaceDownload"];
               item.detail = savedURL.length > 0 ? savedURL : @"不填关闭";
@@ -5056,6 +5137,7 @@ speedSettingsItem.detail = trimmedText;
                                           @"感谢使用 " DYYY_NAME @"\n\n"
                                           @"感谢huami开源\n\n"
                                           @"@维他入我心 基于DYYY二次开发\n\n"
+                                          @"语音替换功能致谢 cookieodd / AWECommentAudioTweak\n\n"
                                           @"感谢huami group中群友的支持赞助\n\n"
                                           @"适配发布频道 @Zanedev_1\n\n"
                                           @"Telegram @huamidev\n\n"
@@ -5065,6 +5147,20 @@ speedSettingsItem.detail = trimmedText;
                                 onConfirm:nil];
     };
     [aboutItems addObject:aboutItem];
+
+    AWESettingItemModel *donateItem = [[%c(AWESettingItemModel) alloc] init];
+    donateItem.identifier = @"DYYYDonate";
+    donateItem.title = @"投喂一下";
+    donateItem.detail = @"微信 / 支付宝";
+    donateItem.type = 0;
+    donateItem.svgIconImageName = @"ic_heart_outlined_20";
+    donateItem.cellType = 26;
+    donateItem.colorStyle = 0;
+    donateItem.isEnable = YES;
+    donateItem.cellTappedBlock = ^{
+      [DYYYDonateDialogView show];
+    };
+    [aboutItems addObject:donateItem];
 
     AWESettingItemModel *licenseItem = [[%c(AWESettingItemModel) alloc] init];
     licenseItem.identifier = @"DYYYLicense";

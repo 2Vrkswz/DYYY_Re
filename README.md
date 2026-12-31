@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-3.0.0--1-0BDF9A?style=flat&labelColor=black" />
+  <img src="https://img.shields.io/badge/Version-3.0.0--5-0BDF9A?style=flat&labelColor=black" />
   <img src="https://img.shields.io/badge/Platform-iOS%2014.0%2B-black?style=flat&labelColor=black" />
   <img src="https://img.shields.io/badge/App-%E6%8A%96%E9%9F%B3%2041.7.0-black?style=flat&labelColor=black" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat&labelColor=black" />
@@ -119,7 +119,7 @@ make clean package SCHEME=roothide FINALPACKAGE=1
 
 ## 致谢与贡献者
 
-感谢上游开源项目 [huami1314/DYYY](https://github.com/huami1314/DYYY)、[Wtrwx/DYYY](https://github.com/Wtrwx/DYYY) 以及所有历史贡献者的付出：
+感谢上游开源项目 [huami1314/DYYY](https://github.com/huami1314/DYYY)、[Wtrwx/DYYY](https://github.com/Wtrwx/DYYY)、[cookieodd/AWECommentAudioTweak](https://github.com/cookieodd/AWECommentAudioTweak) 以及所有历史贡献者的付出：
 
 <table>
   <tr>

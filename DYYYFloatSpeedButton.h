@@ -39,9 +39,12 @@ extern void hideSpeedButton(void);
 extern void toggleSpeedButtonVisibility(void);
 extern NSArray *findViewControllersInHierarchy(UIViewController *rootViewController);
 extern float getCurrentSpeed(void);
+extern float DYYYDefaultBasePlaybackSpeed(void);
+extern NSInteger DYYYFindSpeedIndexForRate(float rate);
 extern NSInteger getCurrentSpeedIndex(void);
 extern void setCurrentSpeedIndex(NSInteger index);
 extern void updateSpeedButtonUI(void);
+extern void updateSpeedButtonUIWithRate(float rate);
 extern void updateSpeedButtonVisibility(void);
 
 #ifdef __cplusplus

@@ -1,4 +1,5 @@
 #import "DYYYAboutDialogView.h"
+#import "DYYYDonateQRCodes.h"
 #import "DYYYUtils.h"
 
 @implementation DYYYAboutDialogView
@@ -97,6 +98,14 @@
         if (huamiTGGroup.location != NSNotFound) {
             [attributedString addAttribute:NSLinkAttributeName value:@"https://t.me/huamidev" range:huamiTGGroup];
         }
+        NSRange cookieoddRange = [message rangeOfString:@"cookieodd"];
+        if (cookieoddRange.location != NSNotFound) {
+            [attributedString addAttribute:NSLinkAttributeName value:@"https://github.com/cookieodd" range:cookieoddRange];
+        }
+        NSRange audioTweakRange = [message rangeOfString:@"AWECommentAudioTweak"];
+        if (audioTweakRange.location != NSNotFound) {
+            [attributedString addAttribute:NSLinkAttributeName value:@"https://github.com/cookieodd/AWECommentAudioTweak" range:audioTweakRange];
+        }
         self.messageTextView.attributedText = attributedString;
 
         // 设置链接颜色
@@ -161,6 +170,185 @@
         self.onConfirm();
     }
     [self dismiss];
+}
+
+@end
+
+@interface DYYYDonateDialogView ()
+@property(nonatomic, strong) UIVisualEffectView *blurView;
+@property(nonatomic, strong) UIView *contentView;
+@property(nonatomic, strong) UISegmentedControl *channelSegment;
+@property(nonatomic, strong) UIImageView *qrImageView;
+@property(nonatomic, strong) UILabel *hintLabel;
+@property(nonatomic, strong) UIImage *wechatImage;
+@property(nonatomic, strong) UIImage *alipayImage;
+@end
+
+@implementation DYYYDonateDialogView
+
++ (void)show {
+    DYYYDonateDialogView *dialog = [[DYYYDonateDialogView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    [dialog show];
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (self = [super initWithFrame:frame]) {
+        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.25];
+        BOOL isDarkMode = [DYYYUtils isDarkMode];
+
+        self.blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:isDarkMode ? UIBlurEffectStyleDark : UIBlurEffectStyleLight]];
+        self.blurView.frame = self.bounds;
+        self.blurView.alpha = isDarkMode ? 0.35 : 0.25;
+        [self addSubview:self.blurView];
+
+        UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleBgTap:)];
+        [self addGestureRecognizer:bgTap];
+
+        NSData *wechatData = [NSData dataWithBytesNoCopy:(void *)kDYYYDonateWeChatQRData length:kDYYYDonateWeChatQRData_len freeWhenDone:NO];
+        NSData *alipayData = [NSData dataWithBytesNoCopy:(void *)kDYYYDonateAlipayQRData length:kDYYYDonateAlipayQRData_len freeWhenDone:NO];
+        self.wechatImage = [UIImage imageWithData:wechatData];
+        self.alipayImage = [UIImage imageWithData:alipayData];
+
+        CGFloat cardW = 304.0;
+        CGFloat cardH = 420.0;
+        self.contentView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, cardW, cardH)];
+        self.contentView.center = CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.5);
+        self.contentView.backgroundColor = isDarkMode ? [UIColor colorWithRed:30 / 255.0 green:30 / 255.0 blue:32 / 255.0 alpha:1.0] : [UIColor whiteColor];
+        self.contentView.layer.cornerRadius = 16.0;
+        self.contentView.layer.masksToBounds = YES;
+        self.contentView.alpha = 0.0;
+        self.contentView.transform = CGAffineTransformMakeScale(0.86, 0.86);
+        [self addSubview:self.contentView];
+
+        UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, cardW - 40, 24)];
+        titleLabel.text = @"投喂一下";
+        titleLabel.textAlignment = NSTextAlignmentCenter;
+        titleLabel.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
+        titleLabel.textColor = isDarkMode ? [UIColor colorWithWhite:0.94 alpha:1.0] : [UIColor colorWithRed:32 / 255.0 green:34 / 255.0 blue:42 / 255.0 alpha:1.0];
+        [self.contentView addSubview:titleLabel];
+
+        UILabel *subLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 44, cardW - 40, 18)];
+        subLabel.text = @"开源不易，感谢支持与鼓励";
+        subLabel.textAlignment = NSTextAlignmentCenter;
+        subLabel.font = [UIFont systemFontOfSize:12.5];
+        subLabel.textColor = isDarkMode ? [UIColor colorWithWhite:0.65 alpha:1.0] : [UIColor colorWithWhite:0.48 alpha:1.0];
+        [self.contentView addSubview:subLabel];
+
+        self.channelSegment = [[UISegmentedControl alloc] initWithItems:@[ @"微信赞赏", @"支付宝赞赏" ]];
+        self.channelSegment.frame = CGRectMake(28, 72, cardW - 56, 32);
+        self.channelSegment.selectedSegmentIndex = 0;
+        [self.channelSegment addTarget:self action:@selector(segmentChanged:) forControlEvents:UIControlEventValueChanged];
+        [self.contentView addSubview:self.channelSegment];
+
+        // 纯白圆角底托，保证深色模式下二维码依然高对比度秒扫
+        UIView *qrWrapper = [[UIView alloc] initWithFrame:CGRectMake((cardW - 220) * 0.5, 116, 220, 220)];
+        qrWrapper.backgroundColor = [UIColor whiteColor];
+        qrWrapper.layer.cornerRadius = 12.0;
+        qrWrapper.layer.masksToBounds = YES;
+        qrWrapper.layer.borderWidth = 0.5;
+        qrWrapper.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
+        [self.contentView addSubview:qrWrapper];
+
+        self.qrImageView = [[UIImageView alloc] initWithFrame:CGRectMake(10, 10, 200, 200)];
+        self.qrImageView.contentMode = UIViewContentModeScaleAspectFit;
+        self.qrImageView.image = self.wechatImage;
+        [qrWrapper addSubview:self.qrImageView];
+
+        self.hintLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 344, cardW - 40, 18)];
+        self.hintLabel.text = @"保存后打开微信扫一扫赞赏";
+        self.hintLabel.textAlignment = NSTextAlignmentCenter;
+        self.hintLabel.font = [UIFont systemFontOfSize:12];
+        self.hintLabel.textColor = isDarkMode ? [UIColor colorWithWhite:0.65 alpha:1.0] : [UIColor colorWithWhite:0.48 alpha:1.0];
+        [self.contentView addSubview:self.hintLabel];
+
+        UIView *hSep = [[UIView alloc] initWithFrame:CGRectMake(0, cardH - 49.5, cardW, 0.5)];
+        hSep.backgroundColor = isDarkMode ? [UIColor colorWithWhite:1.0 alpha:0.12] : [UIColor colorWithWhite:0.0 alpha:0.10];
+        [self.contentView addSubview:hSep];
+
+        UIView *vSep = [[UIView alloc] initWithFrame:CGRectMake(cardW * 0.5, cardH - 49.0, 0.5, 49.0)];
+        vSep.backgroundColor = hSep.backgroundColor;
+        [self.contentView addSubview:vSep];
+
+        UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        closeBtn.frame = CGRectMake(0, cardH - 49.0, cardW * 0.5, 49.0);
+        [closeBtn setTitle:@"关闭" forState:UIControlStateNormal];
+        closeBtn.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightRegular];
+        [closeBtn setTitleColor:isDarkMode ? [UIColor colorWithWhite:0.75 alpha:1.0] : [UIColor colorWithWhite:0.40 alpha:1.0] forState:UIControlStateNormal];
+        [closeBtn addTarget:self action:@selector(dismiss) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentView addSubview:closeBtn];
+
+        UIButton *saveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        saveBtn.frame = CGRectMake(cardW * 0.5, cardH - 49.0, cardW * 0.5, 49.0);
+        [saveBtn setTitle:@"保存收款码" forState:UIControlStateNormal];
+        saveBtn.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+        [saveBtn setTitleColor:[UIColor colorWithRed:11 / 255.0 green:223 / 255.0 blue:154 / 255.0 alpha:1.0] forState:UIControlStateNormal];
+        [saveBtn addTarget:self action:@selector(saveQRTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentView addSubview:saveBtn];
+    }
+    return self;
+}
+
+- (void)handleBgTap:(UITapGestureRecognizer *)gr {
+    CGPoint loc = [gr locationInView:self];
+    if (!CGRectContainsPoint(self.contentView.frame, loc)) {
+        [self dismiss];
+    }
+}
+
+- (void)segmentChanged:(UISegmentedControl *)seg {
+    BOOL isWeChat = (seg.selectedSegmentIndex == 0);
+    self.qrImageView.image = isWeChat ? self.wechatImage : self.alipayImage;
+    self.hintLabel.text = isWeChat ? @"保存后打开微信扫一扫赞赏" : @"保存后打开支付宝扫一扫赞赏";
+}
+
+- (void)saveQRTapped {
+    UIImage *img = (self.channelSegment.selectedSegmentIndex == 0) ? self.wechatImage : self.alipayImage;
+    if (!img) {
+        [DYYYUtils showToast:@"收款码加载失败"];
+        return;
+    }
+    UIImageWriteToSavedPhotosAlbum(img, self, @selector(image:didFinishSavingWithError:contextInfo:), NULL);
+}
+
+- (void)image:(UIImage *)image didFinishSavingWithError:(NSError *)error contextInfo:(void *)contextInfo {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (error) {
+            [DYYYUtils showToast:@"保存失败，请检查相册权限"];
+        } else {
+            NSString *name = (self.channelSegment.selectedSegmentIndex == 0) ? @"微信收款码" : @"支付宝收款码";
+            [DYYYUtils showToast:[NSString stringWithFormat:@"已保存%@到相册，感谢投喂！", name]];
+        }
+    });
+}
+
+- (void)show {
+    UIWindow *window = [DYYYUtils getActiveWindow] ?: UIApplication.sharedApplication.windows.firstObject;
+    if (!window) {
+        return;
+    }
+    [window addSubview:self];
+    [UIView animateWithDuration:0.18
+                          delay:0.0
+         usingSpringWithDamping:0.86
+          initialSpringVelocity:0.6
+                        options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+                         self.contentView.alpha = 1.0;
+                         self.contentView.transform = CGAffineTransformIdentity;
+                     }
+                     completion:nil];
+}
+
+- (void)dismiss {
+    [UIView animateWithDuration:0.14
+                     animations:^{
+                         self.contentView.alpha = 0.0;
+                         self.contentView.transform = CGAffineTransformMakeScale(0.86, 0.86);
+                         self.blurView.alpha = 0.0;
+                     }
+                     completion:^(__unused BOOL finished) {
+                         [self removeFromSuperview];
+                     }];
 }
 
 @end

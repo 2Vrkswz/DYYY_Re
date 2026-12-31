@@ -14,3 +14,10 @@
 - (void)dismiss;
 - (void)confirmTapped;
 @end
+
+// 自定义赞赏（「投喂一下」）弹窗类
+@interface DYYYDonateDialogView : UIView
++ (void)show;
+- (void)show;
+- (void)dismiss;
+@end

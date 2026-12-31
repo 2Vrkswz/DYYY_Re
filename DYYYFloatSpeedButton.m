@@ -59,6 +59,24 @@ static BOOL DYYYShouldHideSpeedButton(void) {
     return NO;
 }
 
+static float gDYYYDisplayedPlaybackSpeed = 1.0f;
+
+float DYYYDefaultBasePlaybackSpeed(void) {
+    float defaultSpeed = [[NSUserDefaults standardUserDefaults] floatForKey:@"DYYYDefaultSpeed"];
+    return (defaultSpeed > 0.05f) ? defaultSpeed : 1.0f;
+}
+
+NSInteger DYYYFindSpeedIndexForRate(float rate) {
+    NSArray *speeds = getSpeedOptions();
+    for (NSInteger i = 0; i < (NSInteger)speeds.count; i++) {
+        float opt = [speeds[i] floatValue];
+        if (opt > 0.05f && fabsf(opt - rate) < 0.02f) {
+            return i;
+        }
+    }
+    return NSNotFound;
+}
+
 NSArray *getSpeedOptions() {
     NSString *speedConfig = [[NSUserDefaults standardUserDefaults] stringForKey:@"DYYYSpeedSettings"] ?: @"1.0,1.25,1.5,2.0";
     return [speedConfig componentsSeparatedByString:@","];
@@ -91,45 +109,78 @@ void setCurrentSpeedIndex(NSInteger index) {
 
     if (speeds.count == 0)
         return;
+    if (index < 0)
+        index = 0;
     index = index % speeds.count;
 
     [[NSUserDefaults standardUserDefaults] setInteger:index forKey:@"DYYYCurrentSpeedIndex"];
+    float speed = [speeds[index] floatValue];
+    if (speed > 0.05f) {
+        gDYYYDisplayedPlaybackSpeed = speed;
+    }
 }
 
-void updateSpeedButtonUI() {
-    if (!speedButton)
-        return;
-
-    float currentSpeed = getCurrentSpeed();
-
+static NSString *DYYYFormatPlaybackSpeedTitle(float rate, BOOL appendX) {
+    float cleanRate = (rate > 0.05f) ? rate : 1.0f;
+    // 对齐两位小数，避免浮点误差（如 1.2500001 / 1.4999999）
+    float rounded = roundf(cleanRate * 100.0f) / 100.0f;
     NSString *formattedSpeed;
-    if (fmodf(currentSpeed, 1.0) == 0) {
-        // 整数值 (1.0, 2.0) -> "1", "2"
-        formattedSpeed = [NSString stringWithFormat:@"%.0f", currentSpeed];
-    } else if (fmodf(currentSpeed * 10, 1.0) == 0) {
-        // 一位小数 (1.5) -> "1.5"
-        formattedSpeed = [NSString stringWithFormat:@"%.1f", currentSpeed];
+    if (fabsf(rounded - roundf(rounded)) < 0.005f) {
+        formattedSpeed = [NSString stringWithFormat:@"%.0f", rounded];
+    } else if (fabsf(rounded * 10.0f - roundf(rounded * 10.0f)) < 0.05f) {
+        formattedSpeed = [NSString stringWithFormat:@"%.1f", rounded];
     } else {
-        // 两位小数 (1.25) -> "1.25"
-        formattedSpeed = [NSString stringWithFormat:@"%.2f", currentSpeed];
+        formattedSpeed = [NSString stringWithFormat:@"%.2f", rounded];
     }
-
-    if (showSpeedX) {
+    if (appendX) {
         formattedSpeed = [formattedSpeed stringByAppendingString:@"x"];
     }
+    return formattedSpeed;
+}
+
+void updateSpeedButtonUIWithRate(float rate) {
+    float validRate = (rate > 0.05f) ? rate : 1.0f;
+    gDYYYDisplayedPlaybackSpeed = validRate;
+
+    NSInteger matchedIndex = DYYYFindSpeedIndexForRate(validRate);
+    if (matchedIndex != NSNotFound) {
+        [[NSUserDefaults standardUserDefaults] setInteger:matchedIndex forKey:@"DYYYCurrentSpeedIndex"];
+    }
+
+    showSpeedX = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYSpeedButtonShowX"];
+    if (!speedButton) {
+        return;
+    }
+
+    NSString *formattedSpeed = DYYYFormatPlaybackSpeedTitle(validRate, showSpeedX);
+
+    void (^applyTitle)(FloatingSpeedButton *) = ^(FloatingSpeedButton *btn) {
+        if (!btn) {
+            return;
+        }
+        [UIView performWithoutAnimation:^{
+            [btn setTitle:formattedSpeed forState:UIControlStateNormal];
+            [btn setTitle:formattedSpeed forState:UIControlStateHighlighted];
+            if (btn.customIconImageView && btn.titleLabel) {
+                [btn bringSubviewToFront:btn.titleLabel];
+            }
+            [btn layoutIfNeeded];
+        }];
+    };
 
     if ([NSThread isMainThread]) {
-        [speedButton setTitle:formattedSpeed forState:UIControlStateNormal];
+        applyTitle(speedButton);
     } else {
         __weak FloatingSpeedButton *weakButton = speedButton;
         dispatch_async(dispatch_get_main_queue(), ^{
-          FloatingSpeedButton *strongButton = weakButton;
-          if (!strongButton) {
-              return;
-          }
-          [strongButton setTitle:formattedSpeed forState:UIControlStateNormal];
+            applyTitle(weakButton);
         });
     }
+}
+
+void updateSpeedButtonUI() {
+    float rate = (gDYYYDisplayedPlaybackSpeed > 0.05f) ? gDYYYDisplayedPlaybackSpeed : getCurrentSpeed();
+    updateSpeedButtonUIWithRate(rate);
 }
 
 FloatingSpeedButton *getSpeedButton(void) { return speedButton; }

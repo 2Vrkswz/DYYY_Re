@@ -5,6 +5,7 @@
 //  Channel: @huamidev
 //  Created on: 2024/10/04
 //
+#import <MediaPlayer/MediaPlayer.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <float.h>
@@ -35,6 +36,7 @@ static __weak UICollectionView *gFeedCV = nil;
 static const CGFloat kInvalidAlpha = -1.0;
 static const CGFloat kInvalidHeight = -1.0;
 static CGFloat gGlobalTransparency = kInvalidAlpha;
+static BOOL gGlobalTransparencyInitialized = NO;
 static CGFloat gCurrentTabBarHeight = kInvalidHeight;
 static CGFloat originalTabBarHeight = kInvalidHeight;
 static NSString *const kDYYYGlobalTransparencyKey = @"DYYYGlobalTransparency";
@@ -46,6 +48,10 @@ static NSInteger dyyyGlobalTransparencyMutationDepth = 0;
 static BOOL DYYYHasGlobalTransparencyAncestor(UIView *view) {
     UIView *cur = view.superview;
     for (int depth = 0; cur && depth < 8; depth++) {
+        if (cur.tag == DYYY_IGNORE_GLOBAL_ALPHA_TAG) {
+            cur = cur.superview;
+            continue;
+        }
         if ([objc_getAssociatedObject(cur, &kDYYYGlobalTransparencyContainerKey) boolValue]) {
             return YES;
         }
@@ -88,7 +94,14 @@ static BOOL DYYYIsInDetailVideoPage(UIViewController *vc) {
             [clsName containsString:@"AWEStoryPlaySwiftImpl"] ||
             [clsName containsString:@"StoryDetail"] ||
             [clsName containsString:@"MomentDetail"] ||
-            [clsName containsString:@"CloseFriendsMoment"]) {
+            [clsName containsString:@"CloseFriendsMoment"] ||
+            [clsName containsString:@"POIDetail"] ||
+            [clsName containsString:@"POIHalfScreen"] ||
+            [clsName containsString:@"POICommonModal"] ||
+            [clsName containsString:@"GrouponHalfScreen"] ||
+            [clsName containsString:@"LLDito"] ||
+            [clsName containsString:@"IESLLPOI"] ||
+            [clsName containsString:@"IESLLLiveHalfScreen"]) {
             return YES;
         }
         if ([cur respondsToSelector:@selector(referString)]) {
@@ -116,6 +129,63 @@ static BOOL DYYYIsInDetailVideoPage(UIViewController *vc) {
         cur = cur.parentViewController;
     }
     return NO;
+}
+
+static BOOL DYYYIsPOIHalfScreenVCClassName(NSString *clsName) {
+    if (clsName.length == 0) {
+        return NO;
+    }
+    return [clsName containsString:@"POIHalfScreen"] ||
+           [clsName containsString:@"POICommonModal"] ||
+           [clsName containsString:@"POIDetail"] ||
+           [clsName containsString:@"GrouponHalfScreen"] ||
+           [clsName containsString:@"IESLLPOI"] ||
+           [clsName containsString:@"IESLLLiveHalfScreen"] ||
+           [clsName containsString:@"LLDito"] ||
+           [clsName containsString:@"GoodsDetail"];
+}
+
+static BOOL DYYYVCTreeContainsPOIHalfScreen(UIViewController *vc, NSInteger depth) {
+    if (!vc || depth > 8) {
+        return NO;
+    }
+    NSString *clsName = NSStringFromClass([vc class]);
+    if (DYYYIsPOIHalfScreenVCClassName(clsName)) {
+        if (!vc.isBeingDismissed && (!vc.isViewLoaded || vc.view.window != nil)) {
+            return YES;
+        }
+    }
+    if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+        if (DYYYVCTreeContainsPOIHalfScreen(vc.presentedViewController, depth + 1)) {
+            return YES;
+        }
+    }
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        UIViewController *top = ((UINavigationController *)vc).topViewController;
+        if (top && top != vc && DYYYVCTreeContainsPOIHalfScreen(top, depth + 1)) {
+            return YES;
+        }
+    } else if ([vc isKindOfClass:[UITabBarController class]]) {
+        UIViewController *sel = ((UITabBarController *)vc).selectedViewController;
+        if (sel && sel != vc && DYYYVCTreeContainsPOIHalfScreen(sel, depth + 1)) {
+            return YES;
+        }
+    } else {
+        for (UIViewController *child in vc.childViewControllers) {
+            if (child && child != vc && DYYYVCTreeContainsPOIHalfScreen(child, depth + 1)) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL DYYYIsPOIHalfScreenOrExternalModalActive(void) {
+    UIWindow *win = [DYYYUtils getActiveWindow];
+    if (!win || !win.rootViewController) {
+        return NO;
+    }
+    return DYYYVCTreeContainsPOIHalfScreen(win.rootViewController, 0);
 }
 
 static CGRect DYYYSearchFastReplyRectInRoot(UIView *searchRoot, UIView *coordView) {
@@ -574,17 +644,35 @@ static BOOL DYYYIsLiveRecommendCardObject(id obj) {
 }
 
 static void updateGlobalTransparencyCache() {
-    NSString *transparentValue = DYYYGetString(kDYYYGlobalTransparencyKey);
-    if (transparentValue.length > 0) {
-        float alphaValue;
-        NSScanner *scanner = [NSScanner scannerWithString:transparentValue];
-        if ([scanner scanFloat:&alphaValue] && scanner.isAtEnd) {
-            gGlobalTransparency = MIN(MAX(alphaValue, 0.0), 1.0);
-            return;
+    gGlobalTransparencyInitialized = YES;
+    id rawVal = [[NSUserDefaults standardUserDefaults] objectForKey:kDYYYGlobalTransparencyKey];
+    if ([rawVal isKindOfClass:[NSNumber class]]) {
+        float alphaValue = [(NSNumber *)rawVal floatValue];
+        gGlobalTransparency = MIN(MAX(alphaValue, 0.0), 1.0);
+        return;
+    }
+    if ([rawVal isKindOfClass:[NSString class]]) {
+        NSString *transparentValue = [(NSString *)rawVal stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (transparentValue.length > 0) {
+            float alphaValue = 0.0f;
+            NSScanner *scanner = [NSScanner scannerWithString:transparentValue];
+            if ([scanner scanFloat:&alphaValue] && scanner.isAtEnd) {
+                gGlobalTransparency = MIN(MAX(alphaValue, 0.0), 1.0);
+                return;
+            }
         }
     }
     gGlobalTransparency = kInvalidAlpha;
 }
+
+static inline CGFloat DYYYGetGlobalTransparency(void) {
+    if (!gGlobalTransparencyInitialized) {
+        updateGlobalTransparencyCache();
+    }
+    return gGlobalTransparency;
+}
+
+static void DYYYEnforceGlobalTransparencyIfNeeded(UIView *view);
 
 static NSDictionary<NSString *, NSString *> *DYYYTopTabTitleMapping(void) {
     static NSString *cachedRawValue = nil;
@@ -901,7 +989,8 @@ static BOOL DYYYShouldHandleSpeedFeatures(void) {
         [leftLabel sizeToFit];
         leftLabel.frame = CGRectMake(CGRectGetMinX(sliderFrameInParent), labelYPosition, CGRectGetWidth(leftLabel.bounds), labelHeight);
         [DYYYUtils applyColorSettingsToLabel:leftLabel colorHexString:labelColorHex];
-        CGFloat labelAlpha = (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? gGlobalTransparency : 1.0;
+        CGFloat globalAlpha = DYYYGetGlobalTransparency();
+        CGFloat labelAlpha = (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? globalAlpha : 1.0;
         leftLabel.alpha = labelAlpha;
     } else {
         [leftLabel removeFromSuperview];
@@ -938,7 +1027,8 @@ static BOOL DYYYShouldHandleSpeedFeatures(void) {
         CGFloat rightLabelX = MAX(CGRectGetMaxX(sliderFrameInParent) - CGRectGetWidth(rightLabel.bounds), CGRectGetMinX(sliderFrameInParent));
         rightLabel.frame = CGRectMake(rightLabelX, labelYPosition, CGRectGetWidth(rightLabel.bounds), labelHeight);
         [DYYYUtils applyColorSettingsToLabel:rightLabel colorHexString:labelColorHex];
-        CGFloat labelAlpha = (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? gGlobalTransparency : 1.0;
+        CGFloat globalAlpha = DYYYGetGlobalTransparency();
+        CGFloat labelAlpha = (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? globalAlpha : 1.0;
         rightLabel.alpha = labelAlpha;
     } else {
         [rightLabel removeFromSuperview];
@@ -946,13 +1036,14 @@ static BOOL DYYYShouldHandleSpeedFeatures(void) {
 
     // 41.7.0 适配：同步进度条本身在独立容器下的全局透明度
     if (![self isKindOfClass:%c(AWEFeedProgressSlider)] && !DYYYHasGlobalTransparencyAncestor(self)) {
+        CGFloat globalAlpha = DYYYGetGlobalTransparency();
         if (DYYYGetBool(@"DYYYHideVideoProgress")) {
             if (self.alpha > 0.01) {
                 self.alpha = 0.0;
             }
-        } else if (gGlobalTransparency != kInvalidAlpha) {
-            if (fabs(self.alpha - gGlobalTransparency) >= 0.01) {
-                self.alpha = gGlobalTransparency;
+        } else if (globalAlpha != kInvalidAlpha) {
+            if (fabs(self.alpha - globalAlpha) >= 0.005) {
+                self.alpha = globalAlpha;
             }
         }
     }
@@ -2732,13 +2823,14 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
     }
     objc_setAssociatedObject(self, &kDYYYGlobalTransparencyContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
+    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * gGlobalTransparency;
+        finalAlpha = clampedAlpha * globalAlpha;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.01) {
+    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
         %orig(finalAlpha);
     }
 }
@@ -2763,6 +2855,7 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
 - (void)layoutSubviews {
     %orig;
     DYYYClearProgressContainerDarkBackgrounds(self);
+    DYYYEnforceGlobalTransparencyIfNeeded(self);
 }
 
 %end
@@ -2784,10 +2877,11 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
         objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(baseAlpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = baseAlpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(baseAlpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * gGlobalTransparency;
+        finalAlpha = clampedAlpha * globalAlpha;
     }
 
     %orig(finalAlpha);
@@ -2822,7 +2916,8 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
 
     UIView *parentView = self.superview;
     if (parentView) {
-        CGFloat labelAlpha = (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? gGlobalTransparency : 1.0;
+        CGFloat globalAlpha = DYYYGetGlobalTransparency();
+        CGFloat labelAlpha = (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? globalAlpha : 1.0;
         UIView *leftLabel = [parentView viewWithTag:10001];
         UIView *rightLabel = [parentView viewWithTag:10002];
         if (leftLabel) {
@@ -2995,7 +3090,8 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
         [leftLabel sizeToFit];
         leftLabel.frame = CGRectMake(CGRectGetMinX(sliderFrameInParent), labelYPosition, CGRectGetWidth(leftLabel.bounds), labelHeight);
         [DYYYUtils applyColorSettingsToLabel:leftLabel colorHexString:labelColorHex];
-        CGFloat labelAlpha = (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? gGlobalTransparency : 1.0;
+        CGFloat globalAlpha = DYYYGetGlobalTransparency();
+        CGFloat labelAlpha = (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? globalAlpha : 1.0;
         leftLabel.alpha = labelAlpha;
     } else {
         [leftLabel removeFromSuperview];
@@ -3032,7 +3128,8 @@ static void DYYYClearProgressContainerDarkBackgrounds(UIView *container) {
         CGFloat rightLabelX = MAX(CGRectGetMaxX(sliderFrameInParent) - CGRectGetWidth(rightLabel.bounds), CGRectGetMinX(sliderFrameInParent));
         rightLabel.frame = CGRectMake(rightLabelX, labelYPosition, CGRectGetWidth(rightLabel.bounds), labelHeight);
         [DYYYUtils applyColorSettingsToLabel:rightLabel colorHexString:labelColorHex];
-        CGFloat labelAlpha = (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? gGlobalTransparency : 1.0;
+        CGFloat globalAlpha = DYYYGetGlobalTransparency();
+        CGFloat labelAlpha = (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(parentView)) ? globalAlpha : 1.0;
         rightLabel.alpha = labelAlpha;
     } else {
         [rightLabel removeFromSuperview];
@@ -4374,52 +4471,813 @@ static NSArray<NSString *> *dyyy_qualityRank = nil;
 
 %end
 
-%hook AWEPlayInteractionSpeedController
+static void DYYYApplyRateToVisiblePlayers(float targetRate, UIViewController *preferredPlayerVC);
 
+// 41.7.0 + 旧版统一「上下控制倍速」五档与左滑锁定引擎
 static BOOL hasChangedSpeed = NO;
 static CGFloat currentLongPressSpeed = 0;
-static CGFloat initialTouchX = 0;
 static BOOL isGestureActive = NO;
+static BOOL gDYYYSpeedGestureLockedByLeft = NO;
+static BOOL gDYYYSuppressNextSpeedReset = NO;
+static CGFloat gDYYYLockedSpeedToKeep = 0;
+static BOOL gDYYYHasActiveLeftLockedSpeed = NO;
+static NSInteger gDYYYCurrentSpeedGear = 0; // +2: 上滑2档, +1: 上滑1档, 0: 默认, -1: 下滑1档, -2: 下滑2档
+static CGPoint gDYYYSpeedAnchorPoint = {0, 0};
+static CGFloat gDYYYSpeedGearRefX = 0;
+static UIView *gDYYYSpeedGestureHUD = nil;
+static BOOL gDYYYSpeedHasMovedVertically = NO;
+static BOOL gDYYYSpeedHUDLastLockedVisual = NO;
+static NSInteger gDYYYSpeedHUDLastGearVisual = 0;
 
-- (CGFloat)longPressFastSpeedValue {
-    float longPressSpeed = DYYYGetFloat(@"DYYYLongPressSpeed");
-    if (longPressSpeed == 0) {
-        longPressSpeed = 2.0;
+static NSString *DYYYFormatShortSpeedString(CGFloat speed) {
+    CGFloat rounded = round(speed * 100.0) / 100.0;
+    NSString *s = [NSString stringWithFormat:@"%.2f", rounded];
+    if ([s hasSuffix:@".00"]) {
+        s = [s substringToIndex:s.length - 3];
+    } else if ([s hasSuffix:@"0"] && [s containsString:@"."]) {
+        s = [s substringToIndex:s.length - 1];
     }
-    return longPressSpeed;
+    return s;
 }
 
-- (void)changeSpeed:(double)speed {
-    float longPressSpeed = DYYYGetFloat(@"DYYYLongPressSpeed");
+static CGFloat DYYYReadCustomSpeedValue(NSString *key, CGFloat fallback) {
+    id raw = [[NSUserDefaults standardUserDefaults] objectForKey:key];
+    double val = 0.0;
+    if ([raw isKindOfClass:[NSNumber class]]) {
+        val = [(NSNumber *)raw doubleValue];
+    } else if ([raw isKindOfClass:[NSString class]]) {
+        NSString *str = [(NSString *)raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        str = [str stringByReplacingOccurrencesOfString:@"x" withString:@"" options:NSCaseInsensitiveSearch range:NSMakeRange(0, str.length)];
+        val = [str doubleValue];
+    }
+    if (val < 0.25 || val > 5.0) {
+        return fallback;
+    }
+    return (CGFloat)val;
+}
 
-    if (isGestureActive && currentLongPressSpeed > 0) {
-        %orig(currentLongPressSpeed);
+static CGFloat DYYYSpeedValueForGear(NSInteger gear) {
+    CGFloat baseSpeed = DYYYReadCustomSpeedValue(@"DYYYLongPressSpeed", 2.0);
+    switch (gear) {
+        case 2:
+            return DYYYReadCustomSpeedValue(@"DYYYLongPressSpeedUp2", 3.0);
+        case 1:
+            return DYYYReadCustomSpeedValue(@"DYYYLongPressSpeedUp1", 2.5);
+        case -1:
+            return DYYYReadCustomSpeedValue(@"DYYYLongPressSpeedDown1", 1.5);
+        case -2:
+            return DYYYReadCustomSpeedValue(@"DYYYLongPressSpeedDown2", 1.25);
+        default:
+            return baseSpeed;
+    }
+}
+
+static NSString *DYYYLabelForGear(NSInteger gear) {
+    switch (gear) {
+        case 2: return @"上滑2档";
+        case 1: return @"上滑1档";
+        case -1: return @"下滑1档";
+        case -2: return @"下滑2档";
+        default: return @"默认";
+    }
+}
+
+static UIView *DYYYCreateDoubleChevronHintView(BOOL isUp) {
+    UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 20.0, 18.0)];
+    v.userInteractionEnabled = NO;
+    v.backgroundColor = [UIColor clearColor];
+
+    CAShapeLayer *outer = [CAShapeLayer layer];
+    CAShapeLayer *inner = [CAShapeLayer layer];
+    UIBezierPath *p1 = [UIBezierPath bezierPath];
+    UIBezierPath *p2 = [UIBezierPath bezierPath];
+
+    if (isUp) {
+        [p1 moveToPoint:CGPointMake(4.0, 8.5)];
+        [p1 addLineToPoint:CGPointMake(10.0, 3.0)];
+        [p1 addLineToPoint:CGPointMake(16.0, 8.5)];
+
+        [p2 moveToPoint:CGPointMake(4.0, 14.0)];
+        [p2 addLineToPoint:CGPointMake(10.0, 8.5)];
+        [p2 addLineToPoint:CGPointMake(16.0, 14.0)];
+    } else {
+        [p1 moveToPoint:CGPointMake(4.0, 4.0)];
+        [p1 addLineToPoint:CGPointMake(10.0, 9.5)];
+        [p1 addLineToPoint:CGPointMake(16.0, 4.0)];
+
+        [p2 moveToPoint:CGPointMake(4.0, 9.5)];
+        [p2 addLineToPoint:CGPointMake(10.0, 15.0)];
+        [p2 addLineToPoint:CGPointMake(16.0, 9.5)];
+    }
+
+    for (CAShapeLayer *layer in @[ outer, inner ]) {
+        layer.fillColor = [UIColor clearColor].CGColor;
+        layer.lineWidth = 1.65;
+        layer.lineCap = kCALineCapRound;
+        layer.lineJoin = kCALineJoinRound;
+        layer.shadowColor = [UIColor blackColor].CGColor;
+        layer.shadowOffset = CGSizeMake(0.0, 1.0);
+        layer.shadowOpacity = 0.45;
+        layer.shadowRadius = 2.0;
+    }
+
+    outer.path = p1.CGPath;
+    inner.path = p2.CGPath;
+    outer.strokeColor = [UIColor colorWithWhite:1.0 alpha:(isUp ? 0.90 : 0.48)].CGColor;
+    inner.strokeColor = [UIColor colorWithWhite:1.0 alpha:(isUp ? 0.48 : 0.90)].CGColor;
+    [v.layer addSublayer:outer];
+    [v.layer addSublayer:inner];
+
+    CABasicAnimation *moveAnim = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+    moveAnim.fromValue = @(0.0);
+    moveAnim.toValue = @(isUp ? -4.5 : 4.5);
+    moveAnim.duration = 0.72;
+    moveAnim.autoreverses = YES;
+    moveAnim.repeatCount = HUGE_VALF;
+    moveAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    moveAnim.removedOnCompletion = NO;
+    [v.layer addAnimation:moveAnim forKey:@"DYYYChevronBounce"];
+
+    CABasicAnimation *alphaAnim = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    alphaAnim.fromValue = @(0.40);
+    alphaAnim.toValue = @(0.95);
+    alphaAnim.duration = 0.72;
+    alphaAnim.autoreverses = YES;
+    alphaAnim.repeatCount = HUGE_VALF;
+    alphaAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    alphaAnim.removedOnCompletion = NO;
+    [v.layer addAnimation:alphaAnim forKey:@"DYYYChevronAlpha"];
+
+    return v;
+}
+
+static void DYYYDismissSpeedGestureHUD(void) {
+    UIView *hud = gDYYYSpeedGestureHUD;
+    gDYYYSpeedGestureHUD = nil;
+    gDYYYSpeedHUDLastLockedVisual = NO;
+    gDYYYSpeedHasMovedVertically = NO;
+    if (!hud) {
+        return;
+    }
+    [UIView animateWithDuration:0.16
+                          delay:0.0
+                        options:UIViewAnimationOptionCurveEaseIn
+                     animations:^{
+                         hud.alpha = 0.0;
+                         hud.transform = CGAffineTransformMakeTranslation(28.0, 0.0);
+                     }
+                     completion:^(__unused BOOL finished) {
+                         [hud removeFromSuperview];
+                     }];
+}
+
+static void DYYYUpdateSpeedGestureHUD(UIView *hostView, NSInteger activeGear, BOOL isLocked, CGFloat fingerY, CGFloat dy, CGFloat leftShift) {
+    UIWindow *win = hostView.window ?: [DYYYUtils getActiveWindow];
+    if (!win) {
         return;
     }
 
-    if (speed == 2.0) {
-        if (!hasChangedSpeed) {
-            if (longPressSpeed != 0 && longPressSpeed != 2.0) {
-                hasChangedSpeed = YES;
-                %orig(longPressSpeed);
-                return;
-            }
+    // 方案 B · 液态薄雾磨砂单条右侧渐显 UI（延伸覆盖到左侧小锁图标）
+    const CGFloat hudWidth = 152.0;
+    const CGFloat ribbonHeight = 44.0;
+    const CGFloat arrowSpace = 26.0;
+    const CGFloat hudHeight = ribbonHeight + arrowSpace * 2.0;
+    const CGFloat screenW = win.bounds.size.width;
+    const CGFloat screenH = win.bounds.size.height;
+    const CGFloat safeTop = win.safeAreaInsets.top;
+    const CGFloat safeBottom = win.safeAreaInsets.bottom;
+
+    BOOL isNewlyCreated = NO;
+    if (!gDYYYSpeedGestureHUD || gDYYYSpeedGestureHUD.superview != win) {
+        [gDYYYSpeedGestureHUD removeFromSuperview];
+        isNewlyCreated = YES;
+        gDYYYSpeedHUDLastLockedVisual = NO;
+        gDYYYSpeedHUDLastGearVisual = activeGear;
+
+        UIView *container = [[UIView alloc] initWithFrame:CGRectMake(screenW - hudWidth, 0.0, hudWidth, hudHeight)];
+        container.userInteractionEnabled = NO;
+        container.clipsToBounds = NO;
+        container.backgroundColor = [UIColor clearColor];
+        container.layer.zPosition = 9999.0;
+
+        // 液态薄雾单行长条（从右侧边缘向内渐变透明，覆盖至左侧小锁处）
+        UIView *ribbon = [[UIView alloc] initWithFrame:CGRectMake(0.0, arrowSpace, hudWidth, ribbonHeight)];
+        ribbon.tag = 7001;
+        ribbon.clipsToBounds = YES;
+        ribbon.layer.cornerRadius = ribbonHeight * 0.5;
+        ribbon.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner;
+
+        // 轻微系统薄雾模糊 + 右向左渐隐遮罩（避免白块感，兼顾通透与清晰度）
+        if (@available(iOS 13.0, *)) {
+            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+            blur.frame = ribbon.bounds;
+            blur.alpha = 0.72;
+            CAGradientLayer *blurMask = [CAGradientLayer layer];
+            blurMask.frame = blur.bounds;
+            blurMask.startPoint = CGPointMake(1.0, 0.5);
+            blurMask.endPoint = CGPointMake(0.0, 0.5);
+            blurMask.colors = @[
+                (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.92].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.45].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
+            ];
+            blurMask.locations = @[ @0.0, @0.46, @0.78, @1.0 ];
+            blur.layer.mask = blurMask;
+            [ribbon addSubview:blur];
+        }
+
+        // 液态薄雾暗灰渐变叠加层（白天/夜晚全画面清晰、不刺眼）
+        CAGradientLayer *frostGrad = [CAGradientLayer layer];
+        frostGrad.frame = ribbon.bounds;
+        frostGrad.startPoint = CGPointMake(1.0, 0.5);
+        frostGrad.endPoint = CGPointMake(0.0, 0.5);
+        frostGrad.colors = @[
+            (id)[UIColor colorWithRed:0.13 green:0.14 blue:0.18 alpha:0.54].CGColor,
+            (id)[UIColor colorWithRed:0.13 green:0.14 blue:0.18 alpha:0.36].CGColor,
+            (id)[UIColor colorWithRed:0.13 green:0.14 blue:0.18 alpha:0.14].CGColor,
+            (id)[UIColor colorWithRed:0.13 green:0.14 blue:0.18 alpha:0.00].CGColor
+        ];
+        frostGrad.locations = @[ @0.0, @0.48, @0.80, @1.0 ];
+        [ribbon.layer addSublayer:frostGrad];
+
+        // 顶部/底部细微液态玻璃高光边（向内渐隐）
+        CAGradientLayer *topHighlight = [CAGradientLayer layer];
+        topHighlight.frame = CGRectMake(0.0, 0.0, hudWidth, 0.75);
+        topHighlight.startPoint = CGPointMake(1.0, 0.5);
+        topHighlight.endPoint = CGPointMake(0.0, 0.5);
+        topHighlight.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.28].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor
+        ];
+        topHighlight.locations = @[ @0.0, @0.60, @1.0 ];
+        [ribbon.layer addSublayer:topHighlight];
+
+        CAGradientLayer *bottomHighlight = [CAGradientLayer layer];
+        bottomHighlight.frame = CGRectMake(0.0, ribbonHeight - 0.75, hudWidth, 0.75);
+        bottomHighlight.startPoint = CGPointMake(1.0, 0.5);
+        bottomHighlight.endPoint = CGPointMake(0.0, 0.5);
+        bottomHighlight.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.04].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor
+        ];
+        bottomHighlight.locations = @[ @0.0, @0.55, @1.0 ];
+        [ribbon.layer addSublayer:bottomHighlight];
+
+        // 右侧边缘白色微光竖条
+        UIView *edgeBar = [[UIView alloc] initWithFrame:CGRectMake(hudWidth - 5.5, 11.0, 2.8, ribbonHeight - 22.0)];
+        edgeBar.tag = 7003;
+        edgeBar.layer.cornerRadius = 1.4;
+        edgeBar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        [ribbon addSubview:edgeBar];
+
+        // 当前倍速数值（纯白锐利阴影，右侧对齐）
+        UILabel *speedLabel = [[UILabel alloc] initWithFrame:CGRectMake(hudWidth - 82.0, 0.0, 68.0, ribbonHeight)];
+        speedLabel.tag = 7300;
+        speedLabel.textAlignment = NSTextAlignmentRight;
+        speedLabel.font = [UIFont monospacedDigitSystemFontOfSize:18.0 weight:UIFontWeightBold];
+        speedLabel.textColor = [UIColor whiteColor];
+        speedLabel.layer.shadowColor = [UIColor blackColor].CGColor;
+        speedLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+        speedLabel.layer.shadowOpacity = 0.52;
+        speedLabel.layer.shadowRadius = 3.0;
+        [ribbon addSubview:speedLabel];
+
+        // 左侧小锁图标容器（保持纯白质感，锁定时不变绿，仅切换闭合锁头并微放大弹跳）
+        UIView *lockPill = [[UIView alloc] initWithFrame:CGRectMake(34.0, (ribbonHeight - 30.0) * 0.5, 30.0, 30.0)];
+        lockPill.tag = 7400;
+        lockPill.layer.cornerRadius = 15.0;
+        lockPill.backgroundColor = [UIColor clearColor];
+        lockPill.alpha = 0.0;
+        lockPill.transform = CGAffineTransformMakeScale(0.75, 0.75);
+
+        UIImageView *lockIconView = [[UIImageView alloc] initWithFrame:CGRectMake(5.0, 5.0, 20.0, 20.0)];
+        lockIconView.tag = 7401;
+        lockIconView.contentMode = UIViewContentModeScaleAspectFit;
+        lockIconView.tintColor = [UIColor whiteColor];
+        lockIconView.layer.shadowColor = [UIColor blackColor].CGColor;
+        lockIconView.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+        lockIconView.layer.shadowOpacity = 0.50;
+        lockIconView.layer.shadowRadius = 2.5;
+        [lockPill addSubview:lockIconView];
+        [ribbon addSubview:lockPill];
+
+        [container addSubview:ribbon];
+
+        // 上下双箭头呼吸提示（未上下滑时在长条正上方/正下方来回运动）
+        UIView *upArrow = DYYYCreateDoubleChevronHintView(YES);
+        upArrow.tag = 7501;
+        upArrow.center = CGPointMake(hudWidth - 32.0, arrowSpace - 11.0);
+        [container addSubview:upArrow];
+
+        UIView *downArrow = DYYYCreateDoubleChevronHintView(NO);
+        downArrow.tag = 7502;
+        downArrow.center = CGPointMake(hudWidth - 32.0, arrowSpace + ribbonHeight + 11.0);
+        [container addSubview:downArrow];
+
+        CGFloat minCenterY = safeTop + hudHeight * 0.5 + 24.0;
+        CGFloat maxCenterY = screenH - safeBottom - hudHeight * 0.5 - 88.0;
+        CGFloat clampedCenterY = MAX(minCenterY, MIN(maxCenterY, fingerY > 1.0 ? fingerY : screenH * 0.48));
+        container.center = CGPointMake(screenW - hudWidth * 0.5, clampedCenterY);
+
+        container.alpha = 0.0;
+        container.transform = CGAffineTransformMakeTranslation(28.0, 0.0);
+        [win addSubview:container];
+        gDYYYSpeedGestureHUD = container;
+
+        [UIView animateWithDuration:0.20
+                              delay:0.0
+             usingSpringWithDamping:0.86
+              initialSpringVelocity:0.65
+                            options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+                             container.alpha = 1.0;
+                             container.transform = CGAffineTransformIdentity;
+                         }
+                         completion:nil];
+    }
+
+    [win bringSubviewToFront:gDYYYSpeedGestureHUD];
+
+    // 1. 整条右侧渐显 UI 随手指纵向位置平滑移动（锁定态冻结位置防松手抖动）
+    CGFloat minCenterY = safeTop + hudHeight * 0.5 + 24.0;
+    CGFloat maxCenterY = screenH - safeBottom - hudHeight * 0.5 - 88.0;
+    if (!isLocked) {
+        CGFloat targetY = MAX(minCenterY, MIN(maxCenterY, fingerY > 1.0 ? fingerY : screenH * 0.48));
+        if (isNewlyCreated) {
+            gDYYYSpeedGestureHUD.center = CGPointMake(screenW - hudWidth * 0.5, targetY);
         } else {
-            hasChangedSpeed = NO;
-            %orig(1.0);
-            return;
+            [UIView animateWithDuration:0.07
+                                  delay:0.0
+                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                             animations:^{
+                                 gDYYYSpeedGestureHUD.center = CGPointMake(screenW - hudWidth * 0.5, targetY);
+                             }
+                             completion:nil];
         }
     }
 
-    if (longPressSpeed == 0 || longPressSpeed == 2) {
-        %orig(speed);
+    // 2. 更新倍速文字，切档时轻微缩放弹跳
+    UILabel *speedLabel = (UILabel *)[gDYYYSpeedGestureHUD viewWithTag:7300];
+    CGFloat speedVal = DYYYSpeedValueForGear(activeGear);
+    speedLabel.text = [NSString stringWithFormat:@"%@x", DYYYFormatShortSpeedString(speedVal)];
+    if (!isNewlyCreated && activeGear != gDYYYSpeedHUDLastGearVisual) {
+        gDYYYSpeedHUDLastGearVisual = activeGear;
+        speedLabel.transform = CGAffineTransformMakeScale(1.16, 1.16);
+        [UIView animateWithDuration:0.20
+                              delay:0.0
+             usingSpringWithDamping:0.65
+              initialSpringVelocity:0.8
+                            options:UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+                             speedLabel.transform = CGAffineTransformIdentity;
+                         }
+                         completion:nil];
+    }
+
+    // 3. 未上下滑动且未锁定时显示上下双箭头呼吸提示，滑动后渐隐
+    if (fabs(dy) >= 16.0 || activeGear != 0) {
+        gDYYYSpeedHasMovedVertically = YES;
+    }
+    BOOL showArrows = (!gDYYYSpeedHasMovedVertically && !isLocked);
+    UIView *upArrow = [gDYYYSpeedGestureHUD viewWithTag:7501];
+    UIView *downArrow = [gDYYYSpeedGestureHUD viewWithTag:7502];
+    [UIView animateWithDuration:0.18
+                          delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+                         upArrow.alpha = showArrows ? 1.0 : 0.0;
+                         downArrow.alpha = showArrows ? 1.0 : 0.0;
+                     }
+                     completion:nil];
+
+    // 4. 左滑小锁图标：保持纯白质感不变绿，往左滑渐现，达到锁定瞬间切换为闭合锁头并执行微放大锁闭动画
+    UIView *lockPill = [gDYYYSpeedGestureHUD viewWithTag:7400];
+    UIImageView *lockIconView = (UIImageView *)[lockPill viewWithTag:7401];
+    UIView *edgeBar = [gDYYYSpeedGestureHUD viewWithTag:7003];
+
+    BOOL justLocked = (isLocked && !gDYYYSpeedHUDLastLockedVisual);
+    BOOL justUnlocked = (!isLocked && gDYYYSpeedHUDLastLockedVisual);
+    gDYYYSpeedHUDLastLockedVisual = isLocked;
+
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:16.5 weight:UIImageSymbolWeightSemibold];
+        NSString *symName = isLocked ? @"lock.fill" : @"lock.open.fill";
+        lockIconView.image = [[UIImage systemImageNamed:symName withConfiguration:symCfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    }
+
+    lockIconView.tintColor = [UIColor whiteColor];
+    edgeBar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(isLocked ? 1.0 : 0.88)];
+
+    CGFloat lockProgress = 0.0;
+    if (isLocked) {
+        lockProgress = 1.0;
+    } else if (leftShift > 8.0) {
+        lockProgress = MIN(1.0, (leftShift - 8.0) / 40.0);
+    }
+
+    if (justLocked) {
+        lockPill.alpha = 1.0;
+        lockPill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
+        [UIView animateKeyframesWithDuration:0.32
+                                       delay:0.0
+                                     options:UIViewKeyframeAnimationOptionBeginFromCurrentState
+                                  animations:^{
+                                      [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.36 animations:^{
+                                          lockPill.transform = CGAffineTransformConcat(CGAffineTransformMakeRotation(-0.08), CGAffineTransformMakeScale(1.26, 1.26));
+                                      }];
+                                      [UIView addKeyframeWithRelativeStartTime:0.36 relativeDuration:0.34 animations:^{
+                                          lockPill.transform = CGAffineTransformMakeScale(0.95, 0.95);
+                                      }];
+                                      [UIView addKeyframeWithRelativeStartTime:0.70 relativeDuration:0.30 animations:^{
+                                          lockPill.transform = CGAffineTransformMakeScale(1.04, 1.04);
+                                      }];
+                                  }
+                                  completion:nil];
+    } else if (justUnlocked) {
+        [UIView animateWithDuration:0.18
+                              delay:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+                             lockPill.backgroundColor = [UIColor clearColor];
+                             lockPill.alpha = lockProgress;
+                             lockPill.transform = CGAffineTransformMakeScale(0.88, 0.88);
+                         }
+                         completion:nil];
+    } else if (!isLocked) {
+        CGFloat scale = 0.72 + 0.28 * lockProgress;
+        CGFloat slideOffsetX = (1.0 - lockProgress) * 10.0;
+        [UIView animateWithDuration:0.10
+                              delay:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+                             lockPill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(0.10 * lockProgress)];
+                             lockPill.alpha = lockProgress;
+                             lockPill.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(scale, scale), CGAffineTransformMakeTranslation(slideOffsetX, 0.0));
+                         }
+                         completion:nil];
+    }
+}
+
+static void DYYYUpdateFastSpeedViewForHost(id hostObj, CGFloat speed) {
+    NSString *speedString = DYYYFormatShortSpeedString(speed);
+
+    @try {
+        UIView *fastSpeedView = nil;
+        id portraitContainer = nil;
+        if (hostObj && [hostObj respondsToSelector:@selector(portraitContainer)]) {
+            portraitContainer = [hostObj performSelector:@selector(portraitContainer)];
+        }
+        if (portraitContainer) {
+            if ([portraitContainer respondsToSelector:@selector(updateFastSpeedView:)]) {
+                ((void (*)(id, SEL, double))objc_msgSend)(portraitContainer, @selector(updateFastSpeedView:), (double)speed);
+            }
+            if ([portraitContainer respondsToSelector:@selector(longPressFastSpeedView)]) {
+                fastSpeedView = [portraitContainer valueForKey:@"longPressFastSpeedView"];
+            }
+        }
+        if (!fastSpeedView && hostObj && [hostObj respondsToSelector:@selector(longPressFastSpeedView)]) {
+            fastSpeedView = [hostObj valueForKey:@"longPressFastSpeedView"];
+        }
+        if (fastSpeedView) {
+            if ([fastSpeedView respondsToSelector:@selector(updateSpeedImageViewWithSpeed:)]) {
+                ((void (*)(id, SEL, double))objc_msgSend)(fastSpeedView, @selector(updateSpeedImageViewWithSpeed:), (double)speed);
+            }
+            UILabel *speedLabel = [fastSpeedView respondsToSelector:@selector(bottomSpeedTextView)] ? [fastSpeedView valueForKey:@"bottomSpeedTextView"] : nil;
+            UILabel *bottomLabel = [fastSpeedView respondsToSelector:@selector(bottomTextView)] ? [fastSpeedView valueForKey:@"bottomTextView"] : nil;
+
+            // 41.7.0 修复：bottomSpeedTextView 与 bottomTextView 并排显示，避免同时写「Xx」导致出现「3x 3x 倍速播放中」重复文案
+            BOOL hasVisibleSpeedLabel = ([speedLabel isKindOfClass:[UILabel class]] && !speedLabel.hidden && speedLabel.superview != nil);
+            if (hasVisibleSpeedLabel) {
+                speedLabel.text = [NSString stringWithFormat:@"%@x", speedString];
+                if ([bottomLabel isKindOfClass:[UILabel class]]) {
+                    bottomLabel.text = gDYYYSpeedGestureLockedByLeft ? @"松手锁定倍速" : @"倍速播放中";
+                }
+            } else if ([bottomLabel isKindOfClass:[UILabel class]]) {
+                bottomLabel.text = gDYYYSpeedGestureLockedByLeft
+                                       ? [NSString stringWithFormat:@"松手锁定 %@x 倍速", speedString]
+                                       : [NSString stringWithFormat:@"%@x 倍速播放中", speedString];
+            }
+        }
+    } @catch (__unused NSException *exception) {
+    }
+}
+
+static void DYYYApplySpeedToHostAndPlayer(id hostObj, CGFloat speed) {
+    if (speed <= 0.05) {
+        return;
+    }
+    @try {
+        if (hostObj && [hostObj respondsToSelector:@selector(changeSpeed:)]) {
+            ((void (*)(id, SEL, double))objc_msgSend)(hostObj, @selector(changeSpeed:), (double)speed);
+        }
+        if (hostObj && [hostObj respondsToSelector:@selector(playerProvider)]) {
+            id provider = [hostObj performSelector:@selector(playerProvider)];
+            if (provider && [provider respondsToSelector:@selector(setPlaybackRate:)]) {
+                ((void (*)(id, SEL, float))objc_msgSend)(provider, @selector(setPlaybackRate:), (float)speed);
+            }
+        }
+        if (hostObj && [hostObj respondsToSelector:@selector(setPlaybackRate:)]) {
+            ((void (*)(id, SEL, float))objc_msgSend)(hostObj, @selector(setPlaybackRate:), (float)speed);
+        }
+        if (hostObj && [hostObj respondsToSelector:@selector(playVideoViewController)]) {
+            id playVC = [hostObj performSelector:@selector(playVideoViewController)];
+            if (playVC && [playVC respondsToSelector:@selector(setVideoControllerPlaybackRate:)]) {
+                [(AWEAwemePlayVideoViewController *)playVC setVideoControllerPlaybackRate:(double)speed];
+            }
+        }
+    } @catch (__unused NSException *exception) {
+    }
+    DYYYApplyRateToVisiblePlayers((float)speed, nil);
+    updateSpeedButtonUIWithRate((float)speed);
+}
+
+static void DYYYApplyLockedSpeedAfterRelease(id hostObj, CGFloat lockedSpeed) {
+    gDYYYHasActiveLeftLockedSpeed = YES;
+    gDYYYSuppressNextSpeedReset = NO;
+    gDYYYLockedSpeedToKeep = 0;
+
+    NSInteger matchedIdx = DYYYFindSpeedIndexForRate((float)lockedSpeed);
+    if (matchedIdx != NSNotFound) {
+        setCurrentSpeedIndex(matchedIdx);
+    }
+
+    @try {
+        if (hostObj && [hostObj respondsToSelector:@selector(setIsLockSpeed:)]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(hostObj, @selector(setIsLockSpeed:), YES);
+        }
+        if (hostObj && [hostObj respondsToSelector:@selector(lockSpeedContainer)]) {
+            id lockContainer = [hostObj performSelector:@selector(lockSpeedContainer)];
+            if (lockContainer && [lockContainer respondsToSelector:@selector(setIsLockSpeed:)]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(lockContainer, @selector(setIsLockSpeed:), YES);
+            }
+        }
+    } @catch (__unused NSException *e) {
+    }
+
+    DYYYApplySpeedToHostAndPlayer(hostObj, lockedSpeed);
+
+    NSString *toastMsg = [NSString stringWithFormat:@"已锁定 %@x 倍速", DYYYFormatShortSpeedString(lockedSpeed)];
+    [DYYYUtils showToast:toastMsg];
+}
+
+static void DYYYPrepareBeforeLongPressGestureOrig(id hostObj, UIGestureRecognizer *gesture) {
+    if (!DYYYGetBool(@"DYYYEnableLongPressSpeedGesture") || ![gesture isKindOfClass:[UIGestureRecognizer class]]) {
+        return;
+    }
+    if (gesture.state == UIGestureRecognizerStateEnded && gDYYYSpeedGestureLockedByLeft) {
+        CGFloat lockSpeed = currentLongPressSpeed > 0.05 ? currentLongPressSpeed : DYYYSpeedValueForGear(gDYYYCurrentSpeedGear);
+        gDYYYSuppressNextSpeedReset = YES;
+        gDYYYLockedSpeedToKeep = lockSpeed;
+        @try {
+            if (hostObj && [hostObj respondsToSelector:@selector(setSpeedBeforeLongPress:)]) {
+                ((void (*)(id, SEL, double))objc_msgSend)(hostObj, @selector(setSpeedBeforeLongPress:), (double)lockSpeed);
+            }
+        } @catch (__unused NSException *e) {
+        }
+    }
+}
+
+static void DYYYProcessLongPressSpeedGesture(id hostObj, UIGestureRecognizer *gesture) {
+    if (!DYYYGetBool(@"DYYYEnableLongPressSpeedGesture") || ![gesture isKindOfClass:[UIGestureRecognizer class]]) {
         return;
     }
 
-    %orig(speed);
+    UIView *refView = gesture.view.window ?: gesture.view ?: [DYYYUtils getActiveWindow];
+    if (!refView) {
+        return;
+    }
+    CGPoint location = [gesture locationInView:refView];
+
+    static UIGestureRecognizerState lastProcessedState = UIGestureRecognizerStatePossible;
+    static CGPoint lastProcessedLoc = {-99999.0, -99999.0};
+    static CFAbsoluteTime lastProcessedTime = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+
+    // 防止多层转发（AWEDPlayerSpeedController -> AWEDSpeedCoreContainer）对同一帧事件重复处理
+    if (gesture.state == lastProcessedState &&
+        fabs(location.x - lastProcessedLoc.x) < 0.01 &&
+        fabs(location.y - lastProcessedLoc.y) < 0.01 &&
+        (now - lastProcessedTime) < 0.08) {
+        return;
+    }
+    lastProcessedState = gesture.state;
+    lastProcessedLoc = location;
+    lastProcessedTime = now;
+
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        if (gDYYYHasActiveLeftLockedSpeed && hostObj && [hostObj respondsToSelector:@selector(setSpeedBeforeLongPress:)]) {
+            @try {
+                ((void (*)(id, SEL, double))objc_msgSend)(hostObj, @selector(setSpeedBeforeLongPress:), (double)DYYYDefaultBasePlaybackSpeed());
+            } @catch (__unused NSException *e) {
+            }
+        }
+        gDYYYSpeedAnchorPoint = location;
+        gDYYYSpeedGearRefX = location.x;
+        gDYYYCurrentSpeedGear = 0;
+        gDYYYSpeedGestureLockedByLeft = NO;
+        gDYYYSuppressNextSpeedReset = NO;
+        gDYYYLockedSpeedToKeep = 0;
+        isGestureActive = YES;
+
+        currentLongPressSpeed = DYYYSpeedValueForGear(0);
+        DYYYApplySpeedToHostAndPlayer(hostObj, currentLongPressSpeed);
+        DYYYUpdateFastSpeedViewForHost(hostObj, currentLongPressSpeed);
+        DYYYUpdateSpeedGestureHUD(refView, gDYYYCurrentSpeedGear, NO, location.y, 0.0, 0.0);
+    } else if (gesture.state == UIGestureRecognizerStateChanged) {
+        if (!isGestureActive) {
+            gDYYYSpeedAnchorPoint = location;
+            gDYYYSpeedGearRefX = location.x;
+            gDYYYCurrentSpeedGear = 0;
+            gDYYYSpeedGestureLockedByLeft = NO;
+            isGestureActive = YES;
+            currentLongPressSpeed = DYYYSpeedValueForGear(0);
+            DYYYUpdateSpeedGestureHUD(refView, gDYYYCurrentSpeedGear, NO, location.y, 0.0, 0.0);
+        }
+
+        CGFloat dy = location.y - gDYYYSpeedAnchorPoint.y;
+        // 1. 左滑锁定 / 右滑取消锁定（支持任意档位，上滑或下滑到位后往左滑即可锁定）
+        CGFloat leftShift = MAX(gDYYYSpeedAnchorPoint.x - location.x, gDYYYSpeedGearRefX - location.x);
+        if (!gDYYYSpeedGestureLockedByLeft && leftShift >= 48.0) {
+            gDYYYSpeedGestureLockedByLeft = YES;
+            DYYYUpdateFastSpeedViewForHost(hostObj, currentLongPressSpeed);
+            DYYYUpdateSpeedGestureHUD(refView, gDYYYCurrentSpeedGear, YES, location.y, dy, leftShift);
+            UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+            [feedback impactOccurred];
+            return;
+        } else if (gDYYYSpeedGestureLockedByLeft && leftShift <= 22.0) {
+            gDYYYSpeedGestureLockedByLeft = NO;
+            DYYYUpdateFastSpeedViewForHost(hostObj, currentLongPressSpeed);
+            DYYYUpdateSpeedGestureHUD(refView, gDYYYCurrentSpeedGear, NO, location.y, dy, leftShift);
+            UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+            [feedback impactOccurred];
+        }
+
+        if (gDYYYSpeedGestureLockedByLeft) {
+            DYYYUpdateSpeedGestureHUD(refView, gDYYYCurrentSpeedGear, YES, location.y, dy, leftShift);
+            return;
+        }
+
+        // 2. 纵向五档映射（上滑2档 / 上滑1档 / 默认 / 下滑1档 / 下滑2档）
+        NSInteger targetGear = 0;
+        if (dy <= -78.0) {
+            targetGear = 2;
+        } else if (dy <= -28.0) {
+            targetGear = 1;
+        } else if (dy >= 78.0) {
+            targetGear = -2;
+        } else if (dy >= 28.0) {
+            targetGear = -1;
+        } else {
+            targetGear = 0;
+        }
+
+        if (targetGear != gDYYYCurrentSpeedGear) {
+            gDYYYCurrentSpeedGear = targetGear;
+            gDYYYSpeedGearRefX = location.x;
+            CGFloat newSpeed = DYYYSpeedValueForGear(targetGear);
+            currentLongPressSpeed = newSpeed;
+            DYYYApplySpeedToHostAndPlayer(hostObj, newSpeed);
+            DYYYUpdateFastSpeedViewForHost(hostObj, newSpeed);
+            UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+            [feedback impactOccurred];
+        }
+
+        // 实时刷新右侧渐显长条高亮位置与左滑小锁渐显进度
+        DYYYUpdateSpeedGestureHUD(refView, gDYYYCurrentSpeedGear, NO, location.y, dy, leftShift);
+    } else if (gesture.state == UIGestureRecognizerStateEnded ||
+               gesture.state == UIGestureRecognizerStateCancelled ||
+               gesture.state == UIGestureRecognizerStateFailed) {
+        BOOL shouldLock = (gesture.state == UIGestureRecognizerStateEnded && gDYYYSpeedGestureLockedByLeft);
+        CGFloat finalLockedSpeed = currentLongPressSpeed > 0.05 ? currentLongPressSpeed : DYYYSpeedValueForGear(gDYYYCurrentSpeedGear);
+
+        isGestureActive = NO;
+        gDYYYSpeedGestureLockedByLeft = NO;
+        currentLongPressSpeed = 0;
+        gDYYYCurrentSpeedGear = 0;
+        lastProcessedState = UIGestureRecognizerStatePossible;
+        lastProcessedLoc = CGPointMake(-99999.0, -99999.0);
+        DYYYDismissSpeedGestureHUD();
+
+        if (shouldLock && finalLockedSpeed > 0.05) {
+            DYYYApplyLockedSpeedAfterRelease(hostObj, finalLockedSpeed);
+            __weak id weakHost = hostObj;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (gDYYYHasActiveLeftLockedSpeed) {
+                    DYYYApplySpeedToHostAndPlayer(weakHost, finalLockedSpeed);
+                }
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (gDYYYHasActiveLeftLockedSpeed) {
+                    DYYYApplySpeedToHostAndPlayer(weakHost, finalLockedSpeed);
+                }
+            });
+        } else {
+            gDYYYHasActiveLeftLockedSpeed = NO;
+            gDYYYSuppressNextSpeedReset = NO;
+            gDYYYLockedSpeedToKeep = 0;
+        }
+    }
 }
 
-// 41.7.0 适配：开启上下滑动控速时，禁用原生下滑锁倍速与上滑进清屏，避免手势冲突
+// 41.7.0 实际长按倍速主架构：AWEDSpeedCoreContainer / AWEDPlayerSpeedController / AWEDSpeedLockSpeedContainer / AWEDSpeedPortraitContainer / AWEDSpeedFeedContainer / AWEDSpeedBasicConfig
+%hook AWEDSpeedBasicConfig
+
+- (BOOL)enableLockSpeed {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (double)longPressSpeed {
+    CGFloat custom = DYYYReadCustomSpeedValue(@"DYYYLongPressSpeed", 0.0);
+    if (custom > 0.05) {
+        return (double)custom;
+    }
+    return %orig;
+}
+
+%end
+
+%hook AWEDSpeedCoreContainer
+
+- (double)longPressFastSpeedValue {
+    CGFloat custom = DYYYReadCustomSpeedValue(@"DYYYLongPressSpeed", 0.0);
+    if (custom > 0.05) {
+        return (double)custom;
+    }
+    return %orig;
+}
+
+- (void)changeSpeed:(double)speed {
+    if (gDYYYSuppressNextSpeedReset && gDYYYLockedSpeedToKeep > 0.05) {
+        %orig((double)gDYYYLockedSpeedToKeep);
+        updateSpeedButtonUIWithRate((float)gDYYYLockedSpeedToKeep);
+        return;
+    }
+    if (isGestureActive && currentLongPressSpeed > 0.05) {
+        %orig((double)currentLongPressSpeed);
+        updateSpeedButtonUIWithRate((float)currentLongPressSpeed);
+        return;
+    }
+    %orig(speed);
+    if (speed > 0.05) {
+        updateSpeedButtonUIWithRate((float)speed);
+    }
+}
+
+- (void)handleFastSpeed:(id)gesture {
+    DYYYPrepareBeforeLongPressGestureOrig(self, (UIGestureRecognizer *)gesture);
+    %orig(gesture);
+    DYYYProcessLongPressSpeedGesture(self, (UIGestureRecognizer *)gesture);
+}
+
+%end
+
+%hook AWEDPlayerSpeedController
+
+- (void)setPlaybackRate:(float)rate {
+    if (gDYYYSuppressNextSpeedReset && gDYYYLockedSpeedToKeep > 0.05) {
+        %orig((float)gDYYYLockedSpeedToKeep);
+        updateSpeedButtonUIWithRate((float)gDYYYLockedSpeedToKeep);
+        return;
+    }
+    %orig(rate);
+    if (rate > 0.05f) {
+        updateSpeedButtonUIWithRate(rate);
+    }
+}
+
+- (void)handleLongPressFastSpeed:(id)gesture {
+    id selfObj = (id)self;
+    id host = ([selfObj respondsToSelector:@selector(speedContainer)] ? [selfObj performSelector:@selector(speedContainer)] : nil) ?: selfObj;
+    DYYYPrepareBeforeLongPressGestureOrig(host, (UIGestureRecognizer *)gesture);
+    %orig(gesture);
+    DYYYProcessLongPressSpeedGesture(host, (UIGestureRecognizer *)gesture);
+}
+
+%end
+
+%hook AWEDSpeedLockSpeedContainer
+
+- (double)longPressSpeedValue {
+    CGFloat custom = DYYYReadCustomSpeedValue(@"DYYYLongPressSpeed", 0.0);
+    if (custom > 0.05) {
+        return (double)custom;
+    }
+    return %orig;
+}
+
+- (BOOL)canShowLockSpeed {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig;
+}
+
 - (BOOL)shouldShowLockedDoubleSpeed {
     if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
         return NO;
@@ -4427,11 +5285,230 @@ static BOOL isGestureActive = NO;
     return %orig;
 }
 
-- (BOOL)enableSlideUpToEnterPureMode {
+- (BOOL)isEnableLockSwipeUp {
     if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
         return NO;
     }
     return %orig;
+}
+
+- (BOOL)isTouchInLongPressLockTipArea:(CGPoint)area {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig(area);
+}
+
+- (void)handleLongPressLockedSpeedBegan {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return;
+    }
+    %orig;
+}
+
+- (void)handleLongPressLockedDoubleSpeedChanged:(CGPoint)changed gesture:(id)gesture {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return;
+    }
+    %orig(changed, gesture);
+}
+
+- (void)handleLongPressLockedDoubleSpeedEnded:(CGPoint)ended gesture:(id)gesture {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return;
+    }
+    %orig(ended, gesture);
+}
+
+%end
+
+%hook AWEDSpeedPortraitContainer
+
+- (double)longPressSpeedValue {
+    CGFloat custom = DYYYReadCustomSpeedValue(@"DYYYLongPressSpeed", 0.0);
+    if (custom > 0.05) {
+        return (double)custom;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldShowLockedDoubleSpeed {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)isEnableLockSwipeUp {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)handleLongPressLockedSpeedBegan {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return;
+    }
+    %orig;
+}
+
+- (void)satisfyTriggerLockSpeed {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return;
+    }
+    %orig;
+}
+
+- (void)showSwipeDownGuideViewIfNeeded {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook AWEDSpeedFeedContainer
+
+- (double)longPressFastSpeedValue {
+    CGFloat custom = DYYYReadCustomSpeedValue(@"DYYYLongPressSpeed", 0.0);
+    if (custom > 0.05) {
+        return (double)custom;
+    }
+    return %orig;
+}
+
+- (BOOL)shouldShowLockedDoubleSpeed {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)isEnableLockSwipeUp {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)removeFastSpeed:(double)speed {
+    if (gDYYYSuppressNextSpeedReset && gDYYYLockedSpeedToKeep > 0.05) {
+        %orig((double)gDYYYLockedSpeedToKeep);
+        return;
+    }
+    %orig(speed);
+}
+
+- (void)longPressSpeedGestureEndUpdateBeforeSpeed:(double)speed {
+    if (gDYYYSuppressNextSpeedReset && gDYYYLockedSpeedToKeep > 0.05) {
+        %orig((double)gDYYYLockedSpeedToKeep);
+        return;
+    }
+    %orig(speed);
+}
+
+%end
+
+%hook AWEDSpeedLongPressModalContainer
+
+- (void)cancelSpeedPlay:(double)play {
+    if (gDYYYSuppressNextSpeedReset && gDYYYLockedSpeedToKeep > 0.05) {
+        %orig((double)gDYYYLockedSpeedToKeep);
+        return;
+    }
+    %orig(play);
+}
+
+%end
+
+// 兼容旧版架构 AWEPlayInteractionSpeedController
+%hook AWEPlayInteractionSpeedController
+
+- (CGFloat)longPressFastSpeedValue {
+    return DYYYReadCustomSpeedValue(@"DYYYLongPressSpeed", 2.0);
+}
+
+- (void)changeSpeed:(double)speed {
+    if (gDYYYSuppressNextSpeedReset && gDYYYLockedSpeedToKeep > 0.05) {
+        %orig(gDYYYLockedSpeedToKeep);
+        updateSpeedButtonUIWithRate((float)gDYYYLockedSpeedToKeep);
+        return;
+    }
+
+    float longPressSpeed = (float)DYYYReadCustomSpeedValue(@"DYYYLongPressSpeed", 2.0);
+    double appliedSpeed = speed;
+
+    if (isGestureActive && currentLongPressSpeed > 0) {
+        appliedSpeed = currentLongPressSpeed;
+        %orig(appliedSpeed);
+        updateSpeedButtonUIWithRate((float)appliedSpeed);
+        return;
+    }
+
+    if (speed == 2.0) {
+        if (!hasChangedSpeed) {
+            if (longPressSpeed != 0 && fabsf(longPressSpeed - 2.0f) > 0.01f) {
+                hasChangedSpeed = YES;
+                appliedSpeed = longPressSpeed;
+                %orig(appliedSpeed);
+                updateSpeedButtonUIWithRate((float)appliedSpeed);
+                return;
+            }
+        } else {
+            hasChangedSpeed = NO;
+            appliedSpeed = 1.0;
+            %orig(appliedSpeed);
+            updateSpeedButtonUIWithRate((float)appliedSpeed);
+            return;
+        }
+    }
+
+    if (longPressSpeed == 0 || fabsf(longPressSpeed - 2.0f) <= 0.01f) {
+        %orig(speed);
+        updateSpeedButtonUIWithRate((float)speed);
+        return;
+    }
+
+    %orig(speed);
+    updateSpeedButtonUIWithRate((float)speed);
+}
+
+- (void)cancelSpeedPlay:(double)speed {
+    if (gDYYYSuppressNextSpeedReset && gDYYYLockedSpeedToKeep > 0.05) {
+        %orig(gDYYYLockedSpeedToKeep);
+        return;
+    }
+    %orig(speed);
+}
+
+- (BOOL)shouldShowLockedDoubleSpeed {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)canShowLockSpeed {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)isTouchInLongPressLockTipArea:(CGPoint)area {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig(area);
+}
+
+- (void)handleLongPressLockedSpeedBegan {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return;
+    }
+    %orig;
 }
 
 - (void)handleLongPressLockedDoubleSpeedChanged:(CGPoint)changed gesture:(id)gesture {
@@ -4441,6 +5518,27 @@ static BOOL isGestureActive = NO;
     %orig;
 }
 
+- (void)handleLongPressLockedDoubleSpeedEnded:(CGPoint)ended gesture:(id)gesture {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return;
+    }
+    %orig(ended, gesture);
+}
+
+- (void)showSwipeDownGuideViewIfNeeded {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return;
+    }
+    %orig;
+}
+
+- (BOOL)enableSlideUpToEnterPureMode {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
+        return NO;
+    }
+    return %orig;
+}
+
 - (void)handleLongPressSlideUpToEnterPureMode:(id)mode {
     if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
         return;
@@ -4448,111 +5546,23 @@ static BOOL isGestureActive = NO;
     %orig;
 }
 
-%new
-- (void)dyyy_updateFastSpeedViewDisplay:(CGFloat)speed {
-    NSString *speedString = [NSString stringWithFormat:@"%.2f", speed];
-    if ([speedString hasSuffix:@".00"]) {
-        speedString = [speedString substringToIndex:speedString.length - 3];
-    } else if ([speedString hasSuffix:@"0"] && [speedString containsString:@"."]) {
-        speedString = [speedString substringToIndex:speedString.length - 1];
-    }
-    NSString *displayText = [NSString stringWithFormat:@"%@x 倍速播放中", speedString];
-
-    @try {
-        UIView *fastSpeedView = [self respondsToSelector:@selector(longPressFastSpeedView)] ? [self valueForKey:@"longPressFastSpeedView"] : nil;
-        if (fastSpeedView) {
-            if ([fastSpeedView respondsToSelector:@selector(updateSpeedImageViewWithSpeed:)]) {
-                ((void (*)(id, SEL, double))objc_msgSend)(fastSpeedView, @selector(updateSpeedImageViewWithSpeed:), (double)speed);
-            }
-            UILabel *speedLabel = [fastSpeedView respondsToSelector:@selector(bottomSpeedTextView)] ? [fastSpeedView valueForKey:@"bottomSpeedTextView"] : nil;
-            if ([speedLabel isKindOfClass:[UILabel class]]) {
-                speedLabel.text = [NSString stringWithFormat:@"%@x", speedString];
-            }
-            UILabel *bottomLabel = [fastSpeedView respondsToSelector:@selector(bottomTextView)] ? [fastSpeedView valueForKey:@"bottomTextView"] : nil;
-            if ([bottomLabel isKindOfClass:[UILabel class]]) {
-                bottomLabel.text = displayText;
-            }
-        }
-    } @catch (__unused NSException *exception) {
-    }
-}
-
-%new
-- (void)dyyy_processVerticalSpeedGesture:(UILongPressGestureRecognizer *)gesture {
-    if (!DYYYGetBool(@"DYYYEnableLongPressSpeedGesture") || ![gesture isKindOfClass:[UIGestureRecognizer class]]) {
+- (void)showSlideUpToEnterPureModeToastIfNeeded {
+    if (DYYYGetBool(@"DYYYEnableLongPressSpeedGesture")) {
         return;
     }
-
-    UIView *refView = gesture.view.window ?: gesture.view;
-    if (!refView) {
-        return;
-    }
-    CGPoint location = [gesture locationInView:refView];
-
-    static CGFloat initialTouchY = 0;
-    static UIGestureRecognizerState lastProcessedState = UIGestureRecognizerStatePossible;
-    static CGFloat lastProcessedY = -99999.0;
-
-    // 防止 handleLongPressFastSpeed: 与 handleFastSpeed: 对同一帧事件重复处理
-    if (gesture.state == lastProcessedState && fabs(location.y - lastProcessedY) < 0.01) {
-        return;
-    }
-    lastProcessedState = gesture.state;
-    lastProcessedY = location.y;
-
-    if (gesture.state == UIGestureRecognizerStateBegan) {
-        initialTouchY = location.y;
-        isGestureActive = YES;
-
-        float longPressSpeed = DYYYGetFloat(@"DYYYLongPressSpeed");
-        if (longPressSpeed == 0) {
-            longPressSpeed = 2.0;
-        }
-        currentLongPressSpeed = longPressSpeed;
-        [self dyyy_updateFastSpeedViewDisplay:currentLongPressSpeed];
-    } else if (gesture.state == UIGestureRecognizerStateChanged) {
-        if (!isGestureActive) {
-            initialTouchY = location.y;
-            isGestureActive = YES;
-            float longPressSpeed = DYYYGetFloat(@"DYYYLongPressSpeed");
-            currentLongPressSpeed = (longPressSpeed > 0) ? longPressSpeed : 2.0;
-        }
-        CGFloat deltaY = location.y - initialTouchY;
-        CGFloat threshold = 18.0;
-
-        if (fabs(deltaY) >= threshold) {
-            // 上滑加速，下滑减速（每滑动 18pt 调整 0.25x，范围 0.5x ~ 3.0x）
-            CGFloat speedChange = (deltaY < 0) ? 0.25 : -0.25;
-            CGFloat newSpeed = MAX(0.5, MIN(3.0, currentLongPressSpeed + speedChange));
-
-            if (fabs(newSpeed - currentLongPressSpeed) >= 0.01) {
-                currentLongPressSpeed = newSpeed;
-                initialTouchY = location.y;
-                [self changeSpeed:currentLongPressSpeed];
-                [self dyyy_updateFastSpeedViewDisplay:currentLongPressSpeed];
-                UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-                [feedback impactOccurred];
-            }
-        }
-    } else if (gesture.state == UIGestureRecognizerStateEnded ||
-               gesture.state == UIGestureRecognizerStateCancelled ||
-               gesture.state == UIGestureRecognizerStateFailed) {
-        isGestureActive = NO;
-        currentLongPressSpeed = 0;
-        initialTouchY = 0;
-        lastProcessedState = UIGestureRecognizerStatePossible;
-        lastProcessedY = -99999.0;
-    }
+    %orig;
 }
 
 - (void)handleLongPressFastSpeed:(UILongPressGestureRecognizer *)gesture {
+    DYYYPrepareBeforeLongPressGestureOrig(self, gesture);
     %orig;
-    [self dyyy_processVerticalSpeedGesture:gesture];
+    DYYYProcessLongPressSpeedGesture(self, gesture);
 }
 
 - (void)handleFastSpeed:(UILongPressGestureRecognizer *)gesture {
+    DYYYPrepareBeforeLongPressGestureOrig(self, gesture);
     %orig;
-    [self dyyy_processVerticalSpeedGesture:gesture];
+    DYYYProcessLongPressSpeedGesture(self, gesture);
 }
 %end
 
@@ -4600,7 +5610,11 @@ static BOOL isGestureActive = NO;
             speedString = [speedString substringToIndex:speedString.length - 1];
         }
 
-        if ([text containsString:@"2"]) {
+        NSString *expectedSpeedTag = [NSString stringWithFormat:@"%@x", speedString];
+        if (![text isEqualToString:expectedSpeedTag] &&
+            ![text containsString:expectedSpeedTag] &&
+            ([text isEqualToString:@"2x"] || [text isEqualToString:@"2.0x"] || [text hasPrefix:@"2x"] || [text hasPrefix:@"2倍"])) {
+            text = [text stringByReplacingOccurrencesOfString:@"2.0" withString:speedString];
             text = [text stringByReplacingOccurrencesOfString:@"2" withString:speedString];
         }
     }
@@ -6171,13 +7185,14 @@ static void DYYYApplyLeftSideBarVisualMask(UIView *view, BOOL hideVisual) {
         objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * gGlobalTransparency;
+        finalAlpha = clampedAlpha * globalAlpha;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.01) {
+    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
         %orig(finalAlpha);
     }
 }
@@ -6201,6 +7216,7 @@ static void DYYYApplyLeftSideBarVisualMask(UIView *view, BOOL hideVisual) {
 
 - (void)layoutSubviews {
     %orig;
+    DYYYEnforceGlobalTransparencyIfNeeded(self);
 
     BOOL shouldHide = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYHideStoryProgressSlide"];
     if (!shouldHide)
@@ -6626,6 +7642,12 @@ static NSHashTable *processedParentViews = nil;
     UIView *parentView = self.superview;
     if (!parentView)
         return;
+
+    // 41.7.0 修复：仅限定在视频播放交互层内移除「图集/章节要点/共创」标签，避免误删团购/POI详情页展开全屏时的「图集」容器
+    UIViewController *ownerVC = [DYYYUtils firstAvailableViewControllerFromView:self];
+    if (!ownerVC || ![ownerVC isKindOfClass:%c(AWEPlayInteractionViewController)]) {
+        return;
+    }
 
     @synchronized(processedParentViews) {
         if ([processedParentViews containsObject:parentView]) {
@@ -7111,7 +8133,17 @@ static NSHashTable *processedParentViews = nil;
     if (!enabled)
         return;
 
-    NSString *title = [self valueForKey:@"title"];
+    NSString *title = nil;
+    @try {
+        if ([self respondsToSelector:@selector(title)]) {
+            id rawTitle = [self valueForKey:@"title"];
+            if ([rawTitle isKindOfClass:[NSString class]]) {
+                title = (NSString *)rawTitle;
+            }
+        }
+    } @catch (__unused NSException *e) {
+        return;
+    }
 
     if ([title containsString:@"任务Banner"] || [title containsString:@"活动Banner"]) {
         self.hidden = YES;
@@ -10245,7 +11277,13 @@ static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
 - (void)layoutSubviews {
     %orig;
 
-    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+    BOOL enableFS = DYYYGetBool(@"DYYYEnableFullScreen");
+    BOOL enableBlur = DYYYGetBool(@"DYYYEnableCommentBlur");
+    if (!enableFS && !enableBlur) {
+        return;
+    }
+
+    if (enableFS) {
         if (self.frame.size.height == originalTabBarHeight && originalTabBarHeight > 0) {
             UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:self];
             if (!DYYYIsInDetailVideoPage(vc) &&
@@ -10256,9 +11294,9 @@ static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
         }
     }
 
-    if (DYYYGetBool(@"DYYYEnableFullScreen") || DYYYGetBool(@"DYYYEnableCommentBlur")) {
+    if ((enableFS || enableBlur) && !DYYYIsPOIHalfScreenOrExternalModalActive()) {
         UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:self];
-        if ([vc isKindOfClass:%c(AWEPlayInteractionViewController)] && (DYYYGetBool(@"DYYYEnableCommentBlur") || !DYYYIsInDetailVideoPage(vc))) {
+        if ([vc isKindOfClass:%c(AWEPlayInteractionViewController)] && (enableBlur || !DYYYIsInDetailVideoPage(vc))) {
             for (UIView *subview in self.subviews) {
                 if ([subview isKindOfClass:[UIView class]] && subview.backgroundColor && CGColorEqualToColor(subview.backgroundColor.CGColor, [UIColor blackColor].CGColor)) {
                     subview.hidden = YES;
@@ -10278,25 +11316,29 @@ static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
 
     BOOL enableBlur = DYYYGetBool(@"DYYYEnableCommentBlur");
     BOOL enableFS = DYYYGetBool(@"DYYYEnableFullScreen");
+    if (!enableBlur && !enableFS) {
+        %orig(frame);
+        return;
+    }
 
     UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:self];
-    Class DetailVCClass = NSClassFromString(@"AWEMixVideoPanelDetailTableViewController");
     Class PlayVCClass1 = NSClassFromString(@"AWEAwemePlayVideoViewController");
     Class PlayVCClass2 = NSClassFromString(@"AWEDPlayerFeedPlayerViewController");
     Class PlayVCClass3 = NSClassFromString(@"AWEDPlayerViewController_Merge");
 
-    BOOL isDetailVC = (DetailVCClass && [vc isKindOfClass:DetailVCClass]);
     BOOL isPlayVC = ((PlayVCClass1 && [vc isKindOfClass:PlayVCClass1]) ||
                      (PlayVCClass2 && [vc isKindOfClass:PlayVCClass2]) ||
                      (PlayVCClass3 && [vc isKindOfClass:PlayVCClass3]));
 
-    if (isPlayVC && enableBlur) {
+    // 41.7.0 修复：仅在评论面板实际打开且非团购/POI半屏状态时，才拦截评论区收缩视频的横向偏移，
+    // 防止团购定位半屏展开/上滑全屏时 AWEPOIFeedPlayerManager 缩放视频被拦截导致容器异常塌陷
+    if (isPlayVC && enableBlur && dyyyCommentViewVisible && !DYYYIsPOIHalfScreenOrExternalModalActive()) {
         if (frame.origin.x != 0) {
             return;
         }
     }
 
-    if (isPlayVC && enableFS && !DYYYIsInDetailVideoPage(vc)) {
+    if (isPlayVC && enableFS && !DYYYIsInDetailVideoPage(vc) && !DYYYIsPOIHalfScreenOrExternalModalActive()) {
         if (frame.origin.x != 0 && frame.origin.y != 0) {
             %orig(frame);
             return;
@@ -10319,31 +11361,49 @@ static BOOL DYYYTabBarIsOnVideoTab(UIView *view) {
 - (void)dyyy_applyGlobalTransparency {
     if ([NSThread isMainThread]) {
         if (self.window && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG) {
+            CGFloat globalAlpha = DYYYGetGlobalTransparency();
             NSNumber *stored = objc_getAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey);
-            CGFloat baseAlpha = stored ? stored.floatValue : self.alpha;
-            if (!stored) {
+            CGFloat baseAlpha = stored ? stored.floatValue : (self.alpha > 0.01 ? self.alpha : 1.0);
+            if (!stored && self.alpha > 0.01) {
                 objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(baseAlpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             CGFloat finalAlpha = baseAlpha;
-            if (gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+            if (globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
                 CGFloat clampedAlpha = MIN(MAX(baseAlpha, 0.0), 1.0);
-                finalAlpha = clampedAlpha * gGlobalTransparency;
+                finalAlpha = clampedAlpha * globalAlpha;
             }
-            if (fabs(self.alpha - finalAlpha) >= 0.01) {
-                [UIView animateWithDuration:0.2
-                                 animations:^{
-                                   dyyyGlobalTransparencyMutationDepth++;
-                                   self.alpha = finalAlpha;
-                                   if (dyyyGlobalTransparencyMutationDepth > 0) {
-                                       dyyyGlobalTransparencyMutationDepth--;
-                                   }
-                                 }];
+            if (fabs(self.alpha - finalAlpha) >= 0.005) {
+                dyyyGlobalTransparencyMutationDepth++;
+                self.alpha = finalAlpha;
+                if (dyyyGlobalTransparencyMutationDepth > 0) {
+                    dyyyGlobalTransparencyMutationDepth--;
+                }
             }
         }
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
           [self dyyy_applyGlobalTransparency];
         });
+    }
+}
+
+static void DYYYEnforceGlobalTransparencyIfNeeded(UIView *view) {
+    if (!view || !view.window || view.tag == DYYY_IGNORE_GLOBAL_ALPHA_TAG) {
+        return;
+    }
+    if (hideButton && hideButton.isElementsHidden) {
+        return;
+    }
+    CGFloat globalAlpha = DYYYGetGlobalTransparency();
+    if (globalAlpha == kInvalidAlpha || DYYYHasGlobalTransparencyAncestor(view)) {
+        return;
+    }
+    if (view.alpha > globalAlpha + 0.02) {
+        NSNumber *stored = objc_getAssociatedObject(view, &kDYYYGlobalTransparencyBaseAlphaKey);
+        if (!stored || stored.floatValue <= 0.01) {
+            objc_setAssociatedObject(view, &kDYYYGlobalTransparencyBaseAlphaKey, @(MIN(MAX(view.alpha, 0.0), 1.0)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [view dyyy_applyGlobalTransparency];
     }
 }
 
@@ -10633,6 +11693,161 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
     updateSpeedButtonVisibility();
 }
 
+static NSString *gDYYYLastActiveSpeedAwemeID = nil;
+
+static BOOL DYYYIsPlayerVCVisibleOnScreen(UIViewController *vc) {
+    if (!vc || ![vc isKindOfClass:[UIViewController class]] || !vc.isViewLoaded || !vc.view) {
+        return NO;
+    }
+    UIWindow *win = vc.view.window ?: [DYYYUtils getActiveWindow];
+    if (!win || vc.view.window != win || vc.view.hidden || vc.view.alpha <= 0.05) {
+        return NO;
+    }
+    CGRect rectInWin = [vc.view convertRect:vc.view.bounds toView:win];
+    CGRect inter = CGRectIntersection(rectInWin, win.bounds);
+    if (CGRectIsNull(inter)) {
+        return NO;
+    }
+    return inter.size.width >= win.bounds.size.width * 0.45 &&
+           inter.size.height >= win.bounds.size.height * 0.35;
+}
+
+static NSArray<UIViewController *> *DYYYFindActiveVideoPlayerVCs(BOOL visibleOnly) {
+    UIWindow *win = [DYYYUtils getActiveWindow];
+    UIViewController *rootVC = win.rootViewController;
+    while (rootVC && rootVC.presentedViewController && !rootVC.presentedViewController.isBeingDismissed) {
+        rootVC = rootVC.presentedViewController;
+    }
+    NSArray *viewControllers = rootVC ? findViewControllersInHierarchy(rootVC) : @[];
+    Class cls1 = %c(AWEAwemePlayVideoViewController);
+    Class cls2 = %c(AWEDPlayerFeedPlayerViewController);
+    Class cls3 = objc_getClass("AWEDPlayerViewController_Merge");
+    NSMutableArray<UIViewController *> *matched = [NSMutableArray array];
+    for (UIViewController *vc in viewControllers) {
+        BOOL isPlayer = (cls1 && [vc isKindOfClass:cls1]) ||
+                        (cls2 && [vc isKindOfClass:cls2]) ||
+                        (cls3 && [vc isKindOfClass:cls3]);
+        if (!isPlayer) {
+            continue;
+        }
+        if (!visibleOnly || DYYYIsPlayerVCVisibleOnScreen(vc)) {
+            [matched addObject:vc];
+        }
+    }
+    return matched;
+}
+
+static float DYYYQueryPlaybackRateFromPlayerVC(UIViewController *vc) {
+    if (!vc) {
+        return 0.0f;
+    }
+    @try {
+        if ([vc respondsToSelector:@selector(playbackRate)]) {
+            double r = ((double (*)(id, SEL))objc_msgSend)(vc, @selector(playbackRate));
+            if (r > 0.05 && r <= 10.0) {
+                return (float)r;
+            }
+        }
+        if ([vc respondsToSelector:@selector(playerController)]) {
+            id pc = [vc performSelector:@selector(playerController)];
+            if (pc && [pc respondsToSelector:@selector(playbackRate)]) {
+                double r = ((double (*)(id, SEL))objc_msgSend)(pc, @selector(playbackRate));
+                if (r > 0.05 && r <= 10.0) {
+                    return (float)r;
+                }
+            }
+        }
+    } @catch (__unused NSException *e) {
+    }
+    return 0.0f;
+}
+
+static NSString *DYYYExtractAwemeIDForSpeed(id obj, UIViewController *fallbackVC) {
+    if (!obj && fallbackVC) {
+        if ([fallbackVC respondsToSelector:@selector(model)]) {
+            obj = [fallbackVC performSelector:@selector(model)];
+        } else if ([fallbackVC respondsToSelector:@selector(awemeModel)]) {
+            obj = [fallbackVC performSelector:@selector(awemeModel)];
+        }
+    }
+    if (obj) {
+        if ([obj isKindOfClass:[NSString class]] && ((NSString *)obj).length > 0) {
+            return (NSString *)obj;
+        }
+        if ([obj respondsToSelector:@selector(itemID)]) {
+            id itemID = [obj performSelector:@selector(itemID)];
+            if ([itemID isKindOfClass:[NSString class]] && ((NSString *)itemID).length > 0) {
+                return (NSString *)itemID;
+            }
+        }
+        if ([obj respondsToSelector:@selector(awemeID)]) {
+            id awemeID = [obj performSelector:@selector(awemeID)];
+            if ([awemeID isKindOfClass:[NSString class]] && ((NSString *)awemeID).length > 0) {
+                return (NSString *)awemeID;
+            }
+        }
+    }
+    if (fallbackVC) {
+        return [NSString stringWithFormat:@"vc_%p", fallbackVC];
+    }
+    return nil;
+}
+
+static void DYYYApplyRateToVisiblePlayers(float targetRate, UIViewController *preferredPlayerVC) {
+    if (preferredPlayerVC && [preferredPlayerVC respondsToSelector:@selector(setVideoControllerPlaybackRate:)]) {
+        [(AWEAwemePlayVideoViewController *)preferredPlayerVC setVideoControllerPlaybackRate:targetRate];
+        return;
+    }
+    NSArray<UIViewController *> *players = DYYYFindActiveVideoPlayerVCs(YES);
+    for (UIViewController *vc in players) {
+        if ([vc respondsToSelector:@selector(setVideoControllerPlaybackRate:)]) {
+            [(AWEAwemePlayVideoViewController *)vc setVideoControllerPlaybackRate:targetRate];
+        }
+    }
+}
+
+static void DYYYHandleActiveVideoChangedForSpeed(id awemeObj, UIViewController *playerVC) {
+    if (!DYYYShouldHandleSpeedFeatures() && !DYYYGetBool(@"DYYYEnableFloatSpeedButton")) {
+        return;
+    }
+    NSString *awemeID = DYYYExtractAwemeIDForSpeed(awemeObj, playerVC);
+    BOOL videoChanged = (awemeID.length > 0 && ![awemeID isEqualToString:gDYYYLastActiveSpeedAwemeID]);
+
+    if (videoChanged) {
+        gDYYYLastActiveSpeedAwemeID = [awemeID copy];
+        gDYYYHasActiveLeftLockedSpeed = NO;
+        BOOL autoRestoreSpeed = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAutoRestoreSpeed"];
+        if (autoRestoreSpeed) {
+            float baseSpeed = DYYYDefaultBasePlaybackSpeed();
+            NSInteger matchedIdx = DYYYFindSpeedIndexForRate(baseSpeed);
+            setCurrentSpeedIndex(matchedIdx != NSNotFound ? matchedIdx : 0);
+            DYYYApplyRateToVisiblePlayers(baseSpeed, playerVC);
+            updateSpeedButtonUIWithRate(baseSpeed);
+            return;
+        }
+        float desiredSpeed = getCurrentSpeed();
+        float defaultSpeed = [[NSUserDefaults standardUserDefaults] floatForKey:@"DYYYDefaultSpeed"];
+        if (fabsf(desiredSpeed - 1.0f) < 0.01f && defaultSpeed > 0.05f && fabsf(defaultSpeed - 1.0f) > 0.01f) {
+            desiredSpeed = defaultSpeed;
+        }
+        if (fabsf(desiredSpeed - 1.0f) > 0.01f) {
+            DYYYApplyRateToVisiblePlayers(desiredSpeed, playerVC);
+            updateSpeedButtonUIWithRate(desiredSpeed);
+            return;
+        }
+        float realRate = DYYYQueryPlaybackRateFromPlayerVC(playerVC ?: DYYYFindActiveVideoPlayerVCs(YES).firstObject);
+        updateSpeedButtonUIWithRate(realRate > 0.05f ? realRate : desiredSpeed);
+        return;
+    }
+
+    float realRate = DYYYQueryPlaybackRateFromPlayerVC(playerVC ?: DYYYFindActiveVideoPlayerVCs(YES).firstObject);
+    if (realRate > 0.05f) {
+        updateSpeedButtonUIWithRate(realRate);
+    } else {
+        updateSpeedButtonUI();
+    }
+}
+
 %hook AWEPlayInteractionViewController
 
 - (void)onVideoPlayerViewDoubleClicked:(id)arg1 {
@@ -10652,6 +11867,8 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
     DYYYEnsureFloatClearButtonAttached();
     DYYYEnsureAutoPlayButtonAttached();
     DYYYScheduleFloatingButtonsVisibilityRefresh();
+    id curModel = [self respondsToSelector:@selector(awemeModel)] ? [self performSelector:@selector(awemeModel)] : nil;
+    DYYYHandleActiveVideoChangedForSpeed(curModel, nil);
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -10664,6 +11881,8 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
     DYYYEnsureFloatClearButtonAttached();
     DYYYEnsureAutoPlayButtonAttached();
     DYYYScheduleFloatingButtonsVisibilityRefresh();
+    id curModel = [self respondsToSelector:@selector(awemeModel)] ? [self performSelector:@selector(awemeModel)] : nil;
+    DYYYHandleActiveVideoChangedForSpeed(curModel, nil);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -10686,8 +11905,8 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
         return;
     }
 
-    // 41.7.0 修复：私聊分享视频、作者主页视频及详情页均无首页底栏，严禁减去底栏高度导致整体抬高或错位
-    if (DYYYIsInDetailVideoPage(self)) {
+    // 41.7.0 修复：私聊分享视频、作者主页视频、详情页及团购/POI半屏展开态均严禁减去首页底栏高度导致整体抬高或错位
+    if (DYYYIsInDetailVideoPage(self) || DYYYIsPOIHalfScreenOrExternalModalActive()) {
         return;
     }
 
@@ -10786,21 +12005,11 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
     setCurrentSpeedIndex(newIndex);
 
     float newSpeed = [speeds[newIndex] floatValue];
-
-    NSString *formattedSpeed;
-    if (fmodf(newSpeed, 1.0) == 0) {
-        formattedSpeed = [NSString stringWithFormat:@"%.0f", newSpeed];
-    } else if (fmodf(newSpeed * 10, 1.0) == 0) {
-        formattedSpeed = [NSString stringWithFormat:@"%.1f", newSpeed];
-    } else {
-        formattedSpeed = [NSString stringWithFormat:@"%.2f", newSpeed];
+    if (newSpeed <= 0.05f) {
+        newSpeed = 1.0f;
     }
 
-    if (showSpeedX) {
-        formattedSpeed = [formattedSpeed stringByAppendingString:@"x"];
-    }
-
-    [sender setTitle:formattedSpeed forState:UIControlStateNormal];
+    updateSpeedButtonUIWithRate(newSpeed);
 
     [UIView animateWithDuration:0.1
         delay:0
@@ -10819,25 +12028,13 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
         }];
 
     BOOL speedApplied = NO;
-
-    UIWindow *win = [DYYYUtils getActiveWindow];
-    UIViewController *rootVC = win.rootViewController;
-    while (rootVC && rootVC.presentedViewController) {
-        rootVC = rootVC.presentedViewController;
+    NSArray<UIViewController *> *targets = DYYYFindActiveVideoPlayerVCs(YES);
+    if (targets.count == 0) {
+        targets = DYYYFindActiveVideoPlayerVCs(NO);
     }
 
-    NSArray *viewControllers = rootVC ? findViewControllersInHierarchy(rootVC) : @[];
-
-    for (UIViewController *vc in viewControllers) {
-        if ([vc isKindOfClass:%c(AWEAwemePlayVideoViewController)]) {
-            [(AWEAwemePlayVideoViewController *)vc setVideoControllerPlaybackRate:newSpeed];
-            speedApplied = YES;
-        }
-        if ([vc isKindOfClass:%c(AWEDPlayerFeedPlayerViewController)]) {
-            [(AWEDPlayerFeedPlayerViewController *)vc setVideoControllerPlaybackRate:newSpeed];
-            speedApplied = YES;
-        }
-        if ([vc isKindOfClass:objc_getClass("AWEDPlayerViewController_Merge")]) {
+    for (UIViewController *vc in targets) {
+        if ([vc respondsToSelector:@selector(setVideoControllerPlaybackRate:)]) {
             [(AWEAwemePlayVideoViewController *)vc setVideoControllerPlaybackRate:newSpeed];
             speedApplied = YES;
         }
@@ -10870,11 +12067,22 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 
 %hook AWEAwemePlayVideoViewController
 
+- (void)setVideoControllerPlaybackRate:(double)rate {
+    %orig(rate);
+    if (rate > 0.05 && DYYYIsPlayerVCVisibleOnScreen((UIViewController *)self)) {
+        updateSpeedButtonUIWithRate((float)rate);
+    }
+}
+
 - (BOOL)play {
     if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
         return NO;
     }
-    return %orig;
+    BOOL res = %orig;
+    if (DYYYIsPlayerVCVisibleOnScreen((UIViewController *)self)) {
+        DYYYHandleActiveVideoChangedForSpeed(nil, (UIViewController *)self);
+    }
+    return res;
 }
 
 - (void)playOrResumeVideo:(long long)video {
@@ -10921,15 +12129,13 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
         return;
     }
 
+    // 41.7.0 修复：prepareForDisplay 会在离屏预加载下一条视频时触发，严禁在此重置全局倍速索引，
+    // 仅按策略设置当前 cell 初始倍速，真实视频切换同步交给 active switch 回调处理
     BOOL autoRestoreSpeed = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAutoRestoreSpeed"];
-    if (autoRestoreSpeed) {
-        setCurrentSpeedIndex(0);
+    float targetSpeed = autoRestoreSpeed ? DYYYDefaultBasePlaybackSpeed() : getCurrentSpeed();
+    if (fabsf(targetSpeed - 1.0f) > 0.01f) {
+        [self adjustPlaybackSpeed:targetSpeed];
     }
-    float speed = getCurrentSpeed();
-    if (speed != 1.0) {
-        [self adjustPlaybackSpeed:speed];
-    }
-    updateSpeedButtonUI();
 }
 
 %new
@@ -10941,11 +12147,22 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 
 %hook AWEDPlayerFeedPlayerViewController
 
+- (void)setVideoControllerPlaybackRate:(double)rate {
+    %orig(rate);
+    if (rate > 0.05 && DYYYIsPlayerVCVisibleOnScreen((UIViewController *)self)) {
+        updateSpeedButtonUIWithRate((float)rate);
+    }
+}
+
 - (BOOL)play {
     if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
         return NO;
     }
-    return %orig;
+    BOOL res = %orig;
+    if (DYYYIsPlayerVCVisibleOnScreen((UIViewController *)self)) {
+        DYYYHandleActiveVideoChangedForSpeed(nil, (UIViewController *)self);
+    }
+    return res;
 }
 
 - (void)playOrResumeVideo:(long long)video {
@@ -10964,7 +12181,7 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self)) {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && !DYYYIsPOIHalfScreenOrExternalModalActive()) {
         UIView *contentView = self.contentView;
         if (contentView && contentView.superview) {
             CGRect frame = contentView.frame;
@@ -11011,14 +12228,10 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
         return;
     }
     BOOL autoRestoreSpeed = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAutoRestoreSpeed"];
-    if (autoRestoreSpeed) {
-        setCurrentSpeedIndex(0);
+    float targetSpeed = autoRestoreSpeed ? DYYYDefaultBasePlaybackSpeed() : getCurrentSpeed();
+    if (fabsf(targetSpeed - 1.0f) > 0.01f) {
+        [self adjustPlaybackSpeed:targetSpeed];
     }
-    float speed = getCurrentSpeed();
-    if (speed != 1.0) {
-        [self adjustPlaybackSpeed:speed];
-    }
-    updateSpeedButtonUI();
 }
 
 %new
@@ -11030,11 +12243,36 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 
 %hook AWEDPlayerViewController_Merge
 
+- (void)setVideoControllerPlaybackRate:(double)rate {
+    %orig(rate);
+    if (rate > 0.05 && DYYYIsPlayerVCVisibleOnScreen((UIViewController *)self)) {
+        updateSpeedButtonUIWithRate((float)rate);
+    }
+}
+
+- (void)player:(id)player didChangePlaybackRate:(double)rate {
+    %orig(player, rate);
+    if (rate > 0.05 && DYYYIsPlayerVCVisibleOnScreen((UIViewController *)self)) {
+        updateSpeedButtonUIWithRate((float)rate);
+    }
+}
+
+- (void)awePlayer:(id)player didChangePlaybackRate:(double)rate {
+    %orig(player, rate);
+    if (rate > 0.05 && DYYYIsPlayerVCVisibleOnScreen((UIViewController *)self)) {
+        updateSpeedButtonUIWithRate((float)rate);
+    }
+}
+
 - (BOOL)play {
     if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
         return NO;
     }
-    return %orig;
+    BOOL res = %orig;
+    if (DYYYIsPlayerVCVisibleOnScreen((UIViewController *)self)) {
+        DYYYHandleActiveVideoChangedForSpeed(nil, (UIViewController *)self);
+    }
+    return res;
 }
 
 - (void)playOrResumeVideo:(long long)video {
@@ -11055,7 +12293,11 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
     if (DYYYShouldBlockAutoPlayForLockedPlayer(self)) {
         return NO;
     }
-    return %orig;
+    BOOL res = %orig;
+    if (DYYYIsPlayerVCVisibleOnScreen((UIViewController *)self)) {
+        DYYYHandleActiveVideoChangedForSpeed(nil, (UIViewController *)self);
+    }
+    return res;
 }
 
 - (void)feed_playOrResumeVideo:(long long)video {
@@ -11074,7 +12316,7 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self)) {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self) && !DYYYIsPOIHalfScreenOrExternalModalActive()) {
         UIView *contentView = self.contentView;
         if (contentView && contentView.superview) {
             CGRect frame = contentView.frame;
@@ -11121,14 +12363,10 @@ static void DYYYEnsureFloatSpeedButtonAttached(AWEPlayInteractionViewController 
         return;
     }
     BOOL autoRestoreSpeed = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAutoRestoreSpeed"];
-    if (autoRestoreSpeed) {
-        setCurrentSpeedIndex(0);
+    float targetSpeed = autoRestoreSpeed ? DYYYDefaultBasePlaybackSpeed() : getCurrentSpeed();
+    if (fabsf(targetSpeed - 1.0f) > 0.01f) {
+        [self adjustPlaybackSpeed:targetSpeed];
     }
-    float speed = getCurrentSpeed();
-    if (speed != 1.0) {
-        [self adjustPlaybackSpeed:speed];
-    }
-    updateSpeedButtonUI();
 }
 
 %new
@@ -11317,7 +12555,7 @@ static BOOL DYYYIsPortraitScreenAndView(UIViewController *vc) {
 }
 
 static void DYYYRestoreFullScreenFeedTableIfNeeded(AWEFeedTableViewController *feedVC) {
-    if (!feedVC || !DYYYGetBool(@"DYYYEnableFullScreen") || DYYYIsInDetailVideoPage(feedVC)) {
+    if (!feedVC || !DYYYGetBool(@"DYYYEnableFullScreen") || DYYYIsInDetailVideoPage(feedVC) || DYYYIsPOIHalfScreenOrExternalModalActive()) {
         return;
     }
     if (!DYYYIsPortraitScreenAndView(feedVC)) {
@@ -11419,6 +12657,18 @@ static void DYYYRestoreFullScreenFeedTableIfNeeded(AWEFeedTableViewController *f
     });
 }
 
+- (void)setCurrentPlayIndex:(long long)index {
+    %orig(index);
+    id curAweme = [self respondsToSelector:@selector(currentAweme)] ? [self performSelector:@selector(currentAweme)] : nil;
+    DYYYHandleActiveVideoChangedForSpeed(curAweme, nil);
+}
+
+- (void)playVideoOnScrollDidEnd {
+    %orig;
+    id curAweme = [self respondsToSelector:@selector(currentAweme)] ? [self performSelector:@selector(currentAweme)] : nil;
+    DYYYHandleActiveVideoChangedForSpeed(curAweme, nil);
+}
+
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
     %orig(size, coordinator);
     if (size.height > size.width && DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsInDetailVideoPage(self)) {
@@ -11459,7 +12709,7 @@ static void DYYYRestoreFullScreenFeedTableIfNeeded(AWEFeedTableViewController *f
 %hook AWEFeedTableView
 
 - (void)setFrame:(CGRect)frame {
-    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
+    if (DYYYGetBool(@"DYYYEnableFullScreen") && !DYYYIsPOIHalfScreenOrExternalModalActive()) {
         CGSize screenSize = [UIScreen mainScreen].bounds.size;
         if (screenSize.height > screenSize.width) {
             UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:self];
@@ -11478,7 +12728,7 @@ static void DYYYRestoreFullScreenFeedTableIfNeeded(AWEFeedTableViewController *f
     %orig;
 
     UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:self];
-    if (DYYYIsInDetailVideoPage(vc)) {
+    if (DYYYIsInDetailVideoPage(vc) || DYYYIsPOIHalfScreenOrExternalModalActive()) {
         return;
     }
 
@@ -11623,6 +12873,7 @@ static void DYYYRestoreFullScreenFeedTableIfNeeded(AWEFeedTableViewController *f
         [hideButton hideUIElements];
     }
     %orig;
+    DYYYHandleActiveVideoChangedForSpeed(arg1, nil);
 }
 
 // 41.7.0 适配：切换频道回调方法
@@ -11684,6 +12935,9 @@ static void DYYYRemoveKeyboardObserver(void) {
     initTargetClassNames();
 
     updateGlobalTransparencyCache();
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [[NSNotificationCenter defaultCenter] postNotificationName:kDYYYGlobalTransparencyDidChangeNotification object:nil];
+    });
 
     [[NSUserDefaults standardUserDefaults] addObserver:(NSObject *)self forKeyPath:kDYYYGlobalTransparencyKey options:NSKeyValueObservingOptionNew context:DYYYGlobalTransparencyContext];
 
@@ -11988,14 +13242,15 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
     }
 
     // 值守全局透明度
+    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * gGlobalTransparency;
+        finalAlpha = clampedAlpha * globalAlpha;
     }
 
-    // 统一应用透明度
-    if (fabs(self.alpha - finalAlpha) >= 0.01) {
+    // 统一应用透明度（始终透传以覆盖动画过程中的目标透明度）
+    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
         %orig(finalAlpha);
     }
 }
@@ -12039,6 +13294,7 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 
 - (void)layoutSubviews {
     %orig;
+    DYYYEnforceGlobalTransparencyIfNeeded(self);
 
     UIViewController *viewController = [DYYYUtils firstAvailableViewControllerFromView:self];
 
@@ -12223,13 +13479,14 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 
     // 41.7.0 适配：IESLiveStackView 不应篡改 dyyyCommentViewVisible（避免离屏直播栈 alpha=0 误藏悬浮倍速按钮）
 
+    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * gGlobalTransparency;
+        finalAlpha = clampedAlpha * globalAlpha;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.01) {
+    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
         %orig(finalAlpha);
     }
 }
@@ -12251,6 +13508,7 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
 
 - (void)layoutSubviews {
     %orig;
+    DYYYEnforceGlobalTransparencyIfNeeded(self);
 
     UIViewController *viewController = [DYYYUtils firstAvailableViewControllerFromView:self];
 
@@ -12413,15 +13671,21 @@ static void DYYYApplyLivePreStreamStackTransform(UIView *stackView) {
         objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * gGlobalTransparency;
+        finalAlpha = clampedAlpha * globalAlpha;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.01) {
+    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
         %orig(finalAlpha);
     }
+}
+
+- (void)layoutSubviews {
+    %orig;
+    DYYYEnforceGlobalTransparencyIfNeeded(self);
 }
 
 - (void)didMoveToWindow {
@@ -12503,13 +13767,14 @@ static void DYYYApplyLandscapeEntryTransform(UIView *entryView) {
         objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * gGlobalTransparency;
+        finalAlpha = clampedAlpha * globalAlpha;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.01) {
+    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
         %orig(finalAlpha);
     }
 }
@@ -12539,6 +13804,7 @@ static void DYYYApplyLandscapeEntryTransform(UIView *entryView) {
 
 - (void)layoutSubviews {
     %orig;
+    DYYYEnforceGlobalTransparencyIfNeeded(self);
     if (DYYYGetBool(@"DYYYRemoveEntry")) {
         [self removeFromSuperview];
         return;
@@ -12979,13 +14245,14 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
     }
     objc_setAssociatedObject(self, &kDYYYGlobalTransparencyContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
+    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * gGlobalTransparency;
+        finalAlpha = clampedAlpha * globalAlpha;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.01) {
+    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
         %orig(finalAlpha);
     }
 }
@@ -13010,6 +14277,7 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
 - (void)layoutSubviews {
     %orig;
     DYYYClearProgressContainerDarkBackgrounds(self);
+    DYYYEnforceGlobalTransparencyIfNeeded(self);
 }
 
 %end
@@ -13023,15 +14291,21 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
         objc_setAssociatedObject(self, &kDYYYGlobalTransparencyBaseAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    CGFloat globalAlpha = DYYYGetGlobalTransparency();
     CGFloat finalAlpha = alpha;
-    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && gGlobalTransparency != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
+    if (!isApplyingGlobal && self.tag != DYYY_IGNORE_GLOBAL_ALPHA_TAG && globalAlpha != kInvalidAlpha && !DYYYHasGlobalTransparencyAncestor(self)) {
         CGFloat clampedAlpha = MIN(MAX(alpha, 0.0), 1.0);
-        finalAlpha = clampedAlpha * gGlobalTransparency;
+        finalAlpha = clampedAlpha * globalAlpha;
     }
 
-    if (fabs(self.alpha - finalAlpha) >= 0.01) {
+    if (fabs(self.alpha - finalAlpha) >= 0.005 || fabs(alpha - finalAlpha) >= 0.005) {
         %orig(finalAlpha);
     }
+}
+
+- (void)layoutSubviews {
+    %orig;
+    DYYYEnforceGlobalTransparencyIfNeeded(self);
 }
 
 - (void)didMoveToWindow {
@@ -13109,6 +14383,203 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
 %end
 
 // 41.7.0 适配：禁止上传主页与视频访客记录（DYYYDisableVisitorRecord）
+// 屏蔽灵动岛与锁屏控制中心播放信息（参考 HideNowPlayingInfo + 41.7.0 AWENowPlayingInfoCenter）
+static BOOL gDYYYClearingNowPlayingInfo = NO;
+static CFAbsoluteTime gDYYYLastNowPlayingClearTime = 0.0;
+
+static void DYYYClearSystemNowPlayingInfo(BOOL force) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (!force && (now - gDYYYLastNowPlayingClearTime) < 0.25) {
+        return;
+    }
+    gDYYYLastNowPlayingClearTime = now;
+    dispatch_block_t clearBlock = ^{
+        MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
+        if (!center) {
+            return;
+        }
+        gDYYYClearingNowPlayingInfo = YES;
+        @try {
+            center.nowPlayingInfo = nil;
+            if ([center respondsToSelector:@selector(setPlaybackState:)]) {
+                center.playbackState = MPNowPlayingPlaybackStateUnknown;
+            }
+        } @catch (__unused NSException *e) {
+        } @finally {
+            gDYYYClearingNowPlayingInfo = NO;
+        }
+    };
+    if ([NSThread isMainThread]) {
+        clearBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), clearBlock);
+    }
+}
+
+#ifdef __cplusplus
+extern "C"
+#endif
+void DYYYApplyFeedNowPlayingSettingChange(BOOL disableNowPlayingInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (disableNowPlayingInfo) {
+            DYYYClearSystemNowPlayingInfo(YES);
+            return;
+        }
+        Class centerCls = %c(AWENowPlayingInfoCenter);
+        if (centerCls && [centerCls respondsToSelector:@selector(defaultCenter)]) {
+            id center = [centerCls performSelector:@selector(defaultCenter)];
+            if (center && [center respondsToSelector:@selector(refreshNowPlayingInfo)]) {
+                [center performSelector:@selector(refreshNowPlayingInfo)];
+            }
+        }
+    });
+}
+
+%hook MPNowPlayingInfoCenter
+
+- (void)setNowPlayingInfo:(NSDictionary *)nowPlayingInfo {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo") && !gDYYYClearingNowPlayingInfo) {
+        %orig(nil);
+        if ([self respondsToSelector:@selector(setPlaybackState:)]) {
+            gDYYYClearingNowPlayingInfo = YES;
+            @try {
+                self.playbackState = MPNowPlayingPlaybackStateUnknown;
+            } @catch (__unused NSException *e) {
+            } @finally {
+                gDYYYClearingNowPlayingInfo = NO;
+            }
+        }
+        return;
+    }
+    %orig(nowPlayingInfo);
+}
+
+- (void)setPlaybackState:(MPNowPlayingPlaybackState)playbackState {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo") && !gDYYYClearingNowPlayingInfo) {
+        %orig(MPNowPlayingPlaybackStateUnknown);
+        return;
+    }
+    %orig(playbackState);
+}
+
+%end
+
+%hook AWENowPlayingInfoCenter
+
+- (void)setNowPlayingInfo:(id)info {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig(info);
+}
+
+- (void)refreshNowPlayingInfo {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig;
+}
+
+- (void)becomePlayingPlayer:(id)player {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig(player);
+}
+
+%end
+
+%hook AWEAwemeBackgroundPlayModule
+
+- (id)nowPlayingInfo {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return nil;
+    }
+    return %orig;
+}
+
+- (void)refreshNowPlayingInfoIfNeeded {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig;
+}
+
+- (void)updateNowPlayingInfoPlayback {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig;
+}
+
+- (void)updateNowPlayingInfoAfterSetModel {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook AWEFeedBackgroundPlayManager
+
+- (id)nowPlayingInfo {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return nil;
+    }
+    return %orig;
+}
+
+- (void)setNowPlayingInfo:(id)info {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig(info);
+}
+
+- (void)resetNowPlayingInfo:(id)info {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig(info);
+}
+
+- (void)refreshNowPlayingInfo {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig;
+}
+
+- (void)refreshNowPlayingInfoIsForce:(BOOL)force {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig(force);
+}
+
+- (void)updateNowPlayingInfoPlayback {
+    if (DYYYGetBool(@"DYYYDisableFeedNowPlayingInfo")) {
+        DYYYClearSystemNowPlayingInfo(NO);
+        return;
+    }
+    %orig;
+}
+
+%end
+
 %hook AWEProfileRecordHelper
 
 + (void)postProfileRecordWithParams:(id)params {
@@ -13442,6 +14913,17 @@ static void findTargetViewInView(UIView *view) {
 }
 
 %ctor {
+    updateGlobalTransparencyCache();
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSUserDefaultsDidChangeNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(__unused NSNotification *note) {
+        CGFloat prevAlpha = gGlobalTransparency;
+        updateGlobalTransparencyCache();
+        if (fabs(prevAlpha - gGlobalTransparency) >= 0.001) {
+            [[NSNotificationCenter defaultCenter] postNotificationName:kDYYYGlobalTransparencyDidChangeNotification object:nil];
+        }
+    }];
     Class interactionBaseLabelClass = objc_getClass("AWECommentSwiftBizUI.CommentInteractionBaseLabel");
     if (interactionBaseLabelClass) {
         %init(DYYYCommentExactTimeGroup, AWECommentSwiftBizUI_CommentInteractionBaseLabel = interactionBaseLabelClass);
